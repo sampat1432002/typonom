@@ -1,4 +1,4 @@
-# Builds Blot.exe with the C# compiler that ships inside Windows. Nothing to install.
+# Builds Typonom.exe with the C# compiler that ships inside Windows. Nothing to install.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
@@ -29,8 +29,8 @@ public class TlbImp : ITypeLibImporterNotifySink {
 
 $refs = 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Web.Extensions.dll','System.Xaml.dll',
         'WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll' | ForEach-Object { "/r:$fw\$_" }
-$out = Join-Path $root 'Blot.exe'
-$ico = Join-Path $obj 'blot.ico'
+$out = Join-Path $root 'Typonom.exe'
+$ico = Join-Path $obj 'typonom.ico'
 $common = @('/nologo','/target:winexe','/platform:x64','/optimize+','/codepage:65001','/warn:3',"/link:$interop",
             "/win32manifest:$root\src\app.manifest","/out:$out") + $refs + (Get-ChildItem "$root\src\*.cs" | ForEach-Object FullName)
 
@@ -38,7 +38,7 @@ function Invoke-Csc([string[]]$extra) {
     & "$fw\csc.exe" @common @extra
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 }
-# Blot draws its own icon, so the first build renders it and the second embeds it.
+# Typonom draws its own icon, so the first build renders it and the second embeds it.
 if (-not (Test-Path $ico)) {
     Invoke-Csc @()
     Start-Process $out -ArgumentList '--icon', "`"$ico`"" -Wait

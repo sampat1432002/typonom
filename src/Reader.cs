@@ -11,7 +11,7 @@ using UIA;
 
 enum Sight { Nothing, Watching, LookingAway }
 
-/// <summary>What Blot sees right now. Immutable once published to the UI thread.</summary>
+/// <summary>What Typonom sees right now. Immutable once published to the UI thread.</summary>
 class View
 {
     public Sight Sight = Sight.Nothing;
@@ -47,8 +47,8 @@ class Reader : IDisposable
     {
         return Regex.IsMatch(label + " " + cls, @"message.?input|chat|composer|\bprompt\b", RegexOptions.IgnoreCase) && !Regex.IsMatch(cls, "monaco|inputarea|native-edit-context|xterm", RegexOptions.IgnoreCase);
     }
-    // Test runs set this so Blot only ever looks at the test windows.
-    static readonly string Only = Environment.GetEnvironmentVariable("BLOT_ONLY") ?? "";
+    // Test runs set this so Typonom only ever looks at the test windows.
+    static readonly string Only = Environment.GetEnvironmentVariable("TYPONOM_ONLY") ?? "";
     static bool OutOfBounds(IntPtr h) { return Only.Length > 0 && !Native.TitleOf(h).Contains(Only); }
     static readonly uint Own = (uint)Process.GetCurrentProcess().Id;
 
@@ -120,7 +120,7 @@ class Reader : IDisposable
         IntPtr fg = Native.GetForegroundWindow();
         uint pid = Native.PidOf(fg);
         if (pid == 0) return;
-        // While Blot's own panel has the keyboard, keep looking at the box the user came from.
+        // While Typonom's own panel has the keyboard, keep looking at the box the user came from.
         if (pid != Own) Acquire(fg, pid);
         else if (el != null && !Native.IsWindow(hwnd)) { Drop(); return; }
         if (el == null) { Emit(new View { Sight = away.Length > 0 ? Sight.LookingAway : Sight.Nothing }); return; }
@@ -568,7 +568,7 @@ class Reader : IDisposable
         });
     }
 
-    /// <summary>For apps Blot can't read: copy the selection, hand it over, paste the answer back.</summary>
+    /// <summary>For apps Typonom can't read: copy the selection, hand it over, paste the answer back.</summary>
     public void Grab(Action<string, IntPtr> done)
     {
         jobs.Add(delegate

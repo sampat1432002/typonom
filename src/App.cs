@@ -14,7 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: AssemblyTitle("Blot")]
+[assembly: AssemblyTitle("Typonom")]
 [assembly: AssemblyDescription("A desktop pet that eats your typos")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
@@ -40,7 +40,7 @@ static class Log
 
 class Settings
 {
-    public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Blot");
+    public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Typonom");
     static readonly string file = Path.Combine(Dir, "settings.json");
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     readonly object gate = new object();
@@ -79,11 +79,11 @@ class Settings
 
     public static bool Autostart
     {
-        get { using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("Blot") != null; }
+        get { using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("Typonom") != null; }
         set
         {
             using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey))
-                if (value) k.SetValue("Blot", "\"" + Assembly.GetExecutingAssembly().Location + "\""); else k.DeleteValue("Blot", false);
+                if (value) k.SetValue("Typonom", "\"" + Assembly.GetExecutingAssembly().Location + "\""); else k.DeleteValue("Typonom", false);
         }
     }
 }
@@ -106,7 +106,7 @@ class App : Application
         if (args.Length == 2 && args[0] == "--ui") { Art.Ui(args[1]); return 0; }
         if (args.Length == 2 && args[0] == "--claude") return AskClaude(args[1]);
         bool first;
-        using (Mutex one = new Mutex(true, "Blot.SingleInstance", out first))
+        using (Mutex one = new Mutex(true, "Typonom.SingleInstance", out first))
         {
             if (!first) return 0;
             App a = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -255,9 +255,9 @@ class App : Application
 
     void HotKey()
     {
-        keys = new HwndSource(new HwndSourceParameters("Blot keys") { ParentWindow = new IntPtr(-3), WindowStyle = 0 });
+        keys = new HwndSource(new HwndSourceParameters("Typonom keys") { ParentWindow = new IntPtr(-3), WindowStyle = 0 });
         keys.AddHook(delegate(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x312) { handled = true; Native.MaskAlt(); Pressed(); } return IntPtr.Zero; });
-        if (!Native.RegisterHotKey(keys.Handle, 1, 1 | 2 | 0x4000, 0x42)) tray.Text = "Blot (Ctrl+Alt+B is taken by another app)";
+        if (!Native.RegisterHotKey(keys.Handle, 1, 1 | 2 | 0x4000, 0x42)) tray.Text = "Typonom (Ctrl+Alt+B is taken by another app)";
     }
     void Pressed()
     {
@@ -268,7 +268,7 @@ class App : Application
             speech.Say(t, pet.Bounds, view.Problem != null ? 7 : 3); return;
         }
         if (view.Sight == Sight.LookingAway) { speech.Say("I don\u2019t read " + view.Away + ".", pet.Bounds, 4); return; }
-        // An app Blot can't read, such as a code editor: fix the selection by way of the clipboard.
+        // An app Typonom can't read, such as a code editor: fix the selection by way of the clipboard.
         reader.Grab(delegate(string s, IntPtr h)
         {
             if (string.IsNullOrWhiteSpace(s) || s.IndexOf('\n') == s.Length - 1) { speech.Say("I can\u2019t see the text in this app. Select some, then press Ctrl+Alt+B.", pet.Bounds, 5); return; }
@@ -308,7 +308,7 @@ class App : Application
         Forms.ToolStripMenuItem f = new Forms.ToolStripMenuItem("Follow me to text boxes") { Checked = settings.Follow }; f.Click += delegate { settings.Follow = pet.Follow = !settings.Follow; settings.Save(); pet.React(view); }; m.Add(f);
         Forms.ToolStripMenuItem s = new Forms.ToolStripMenuItem("Start with Windows") { Checked = Settings.Autostart }; s.Click += delegate { Settings.Autostart = !Settings.Autostart; }; m.Add(s);
         m.Add(new Forms.ToolStripSeparator());
-        m.Add("Quit Blot", null, delegate { Quit(); });
+        m.Add("Quit Typonom", null, delegate { Quit(); });
     }
     Forms.ContextMenuStrip menu;
     void Menu(Point p) { Fill(menu.Items); Native.SetForegroundWindow(menu.Handle); menu.Show((int)p.X, (int)p.Y); }
@@ -316,13 +316,13 @@ class App : Application
     {
         menu = new Forms.ContextMenuStrip(); menu.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e) { Fill(menu.Items); e.Cancel = false; };
         System.Drawing.Icon icon; try { icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch (Exception) { icon = System.Drawing.SystemIcons.Application; }
-        tray = new Forms.NotifyIcon { Icon = icon, Text = "Blot", Visible = true, ContextMenuStrip = menu };
+        tray = new Forms.NotifyIcon { Icon = icon, Text = "Typonom", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += delegate(object s, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) panel.Open(pet.Bounds); };
     }
     void Quit() { tray.Visible = false; Native.UnregisterHotKey(keys.Handle, 1); reader.Dispose(); engine.Dispose(); Shutdown(); }
 }
 
-/// <summary>Renders Blot to files: its own icon at build time, and a pose sheet for eyeballing changes.</summary>
+/// <summary>Renders Typonom to files: its own icon at build time, and a pose sheet for eyeballing changes.</summary>
 static class Art
 {
     static BitmapSource Shot(Action<PetBody> pose, double px, Rect crop, Brush back)

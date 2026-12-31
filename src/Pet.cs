@@ -56,7 +56,7 @@ partial class PetBody : FrameworkElement
     void Ring(double x, double y) { foreach (double l in new[] { 0.42, 0.6 }) bits.Add(new Bit { Kind = 7, X = x, Y = y, Life = l, Max = l, S = 34 }); }
     public void Hearts() { for (int i = 0; i < 4; i++) bits.Add(new Bit { Kind = 1, X = (rnd.NextDouble() - 0.5) * 60, Y = -70, VX = (rnd.NextDouble() - 0.5) * 30, VY = -40 - rnd.NextDouble() * 30, Life = 1.2, Max = 1.2, S = 5 + rnd.NextDouble() * 4 }); }
     public void Stars() { for (int i = 0; i < 6; i++) bits.Add(new Bit { Kind = 5, X = (rnd.NextDouble() - 0.5) * 70, Y = -60, VX = (rnd.NextDouble() - 0.5) * 120, VY = -70 - rnd.NextDouble() * 60, Life = 0.9, Max = 0.9, S = 5 + rnd.NextDouble() * 3 }); }
-    /// <summary>Letters of the eaten word, starting at fromX (left of Blot) and drawn into the mouth.</summary>
+    /// <summary>Letters of the eaten word, starting at fromX (left of Typonom) and drawn into the mouth.</summary>
     public void Letters(string word, double fromX, double width)
     {
         int n = Math.Min(word.Length, 14);
@@ -400,7 +400,7 @@ class PetWindow : Window
 
     public PetWindow()
     {
-        Title = "Blot"; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = null; ShowInTaskbar = false; ShowActivated = false; Topmost = true;
+        Title = "Typonom"; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = null; ShowInTaskbar = false; ShowActivated = false; Topmost = true;
         ResizeMode = ResizeMode.NoResize; Width = Height = PetBody.Size; Content = Body; UseLayoutRounding = false; Cursor = Cursors.Hand;
         Native.Float(this, false, false);
         Rect w = Native.WorkArea(new Point(SystemParameters.PrimaryScreenWidth - 1, 10));
@@ -452,7 +452,7 @@ class PetWindow : Window
         if (nv.Sight != Sight.Watching || nv.Field.IsEmpty || !Follow || restIn == nv.App) return;
         double d = Native.Dpi(new Point(nv.Field.X + nv.Field.Width / 2, nv.Field.Y + nv.Field.Height / 2));
         Rect f = nv.Field, w = Native.WorkArea(new Point(f.X + f.Width / 2, f.Y + f.Height / 2));
-        // A tall box has room inside its corner; on a short one Blot sits on the top edge like a cat on a shelf.
+        // A tall box has room inside its corner; on a short one Typonom sits on the top edge like a cat on a shelf.
         Point p = f.Height > 170 * d ? new Point(f.Right - 58 * d, f.Bottom - 12 * d) : new Point(f.Right - 44 * d, f.Top + 3 * d);
         if (f.Height <= 170 * d && p.Y - 70 * d < w.Top) p.Y = f.Bottom + 66 * d;
         perch = new Point(Math.Max(w.Left + 40 * d, Math.Min(w.Right - 40 * d, p.X)), Math.Max(w.Top + 80 * d, Math.Min(w.Bottom, p.Y)));

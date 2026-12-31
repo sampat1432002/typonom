@@ -1,32 +1,32 @@
 @echo off
-rem Blot setup. Double-click to install or update; run with /uninstall to remove.
-rem Everything below the installer is Blot's plain source code, compiled on your PC by the C# compiler that ships with Windows.
+rem Typonom setup. Double-click to install or update; run with /uninstall to remove.
+rem Everything below the installer is Typonom's plain source code, compiled on your PC by the C# compiler that ships with Windows.
 setlocal
-set "BLOT_SETUP=%~f0"
-set "BLOT_ARG=%~1"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:BLOT_SETUP); $a=$t.IndexOf('#=#'+'INSTALLER'); $b=$t.IndexOf('#=#'+'FILE '); & ([ScriptBlock]::Create($t.Substring($a,$b-$a)))"
+set "TYPONOM_SETUP=%~f0"
+set "TYPONOM_ARG=%~1"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:TYPONOM_SETUP); $a=$t.IndexOf('#=#'+'INSTALLER'); $b=$t.IndexOf('#=#'+'FILE '); & ([ScriptBlock]::Create($t.Substring($a,$b-$a)))"
 set "RC=%ERRORLEVEL%"
-if not "%RC%"=="0" if not defined BLOT_DIR pause
+if not "%RC%"=="0" if not defined TYPONOM_DIR pause
 exit /b %RC%
 #=#INSTALLER
 $ErrorActionPreference = 'Stop'
-$me = $env:BLOT_SETUP; $dir = if ($env:BLOT_DIR) { $env:BLOT_DIR } else { "$env:LOCALAPPDATA\Programs\Blot" }
-$link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Blot.lnk'; $quiet = [bool]$env:BLOT_DIR
+$me = $env:TYPONOM_SETUP; $dir = if ($env:TYPONOM_DIR) { $env:TYPONOM_DIR } else { "$env:LOCALAPPDATA\Programs\Typonom" }
+$link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Typonom.lnk'; $quiet = [bool]$env:TYPONOM_DIR
 function Say($t, $c = 'Gray') { Write-Host "  $t" -ForegroundColor $c }
 function Ask($t) { (Read-Host "  $t [Y/n]") -notmatch '^\s*n' }
 function Get-Claude { $env:Path += ";$env:USERPROFILE\.local\bin;$env:APPDATA\npm"; Get-Command claude -ErrorAction SilentlyContinue | Select-Object -First 1 }
-Write-Host "`n  Blot" -ForegroundColor Blue; Say "A desktop pet that eats your typos.`n"
+Write-Host "`n  Typonom" -ForegroundColor Blue; Say "A desktop pet that eats your typos.`n"
 
-Get-Process Blot -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dir\Blot.exe" } | ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit(5000) | Out-Null }
-if ($env:BLOT_ARG -eq '/uninstall') {
-    if ((Test-Path "$dir\Blot.exe") -and (Test-Path "$dir\src\Pets.cs")) { Remove-Item $dir -Recurse -Force }
+Get-Process Typonom -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dir\Typonom.exe" } | ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit(5000) | Out-Null }
+if ($env:TYPONOM_ARG -eq '/uninstall') {
+    if ((Test-Path "$dir\Typonom.exe") -and (Test-Path "$dir\src\Pets.cs")) { Remove-Item $dir -Recurse -Force }
     Remove-Item $link -ErrorAction SilentlyContinue
-    Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Blot -ErrorAction SilentlyContinue
-    Say 'Blot is uninstalled. Your dictionary and settings are still in %APPDATA%\Blot.' Green; exit 0
+    Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Typonom -ErrorAction SilentlyContinue
+    Say 'Typonom is uninstalled. Your dictionary and settings are still in %APPDATA%\Typonom.' Green; exit 0
 }
 
-$new = -not (Test-Path "$dir\Blot.exe")
-Say 'Building Blot on this PC...'
+$new = -not (Test-Path "$dir\Typonom.exe")
+Say 'Building Typonom on this PC...'
 $parts = [regex]::Split([IO.File]::ReadAllText($me), '(?m)^#=[#]FILE (.+?)\r?\n')
 for ($i = 1; $i -lt $parts.Count; $i += 2) {
     $f = Join-Path $dir $parts[$i].Trim(); New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null
@@ -34,27 +34,40 @@ for ($i = 1; $i -lt $parts.Count; $i += 2) {
 }
 $log = & powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\build.ps1" 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) { Write-Host $log; throw 'The build failed. The messages above say why.' }
-$s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $s.TargetPath = "$dir\Blot.exe"; $s.WorkingDirectory = $dir
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $s.TargetPath = "$dir\Typonom.exe"; $s.WorkingDirectory = $dir
 if (-not $quiet) {
     $s.Save()
-    # On for a new install only: an update keeps whatever was chosen in Blot's menu.
-    if ($new) { Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Blot -Value "`"$dir\Blot.exe`"" }
+    # Typonom was called Blot at first: take over its settings and startup choice, then remove it.
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'; $old = "$env:LOCALAPPDATA\Programs\Blot"
+    if ((Test-Path "$old\Blot.exe") -and (Test-Path "$old\src\Pets.cs")) {
+        Get-Process Blot -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$old\Blot.exe" } | ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit(5000) | Out-Null }
+        if ((Test-Path "$env:APPDATA\Blot\settings.json") -and -not (Test-Path "$env:APPDATA\Typonom")) { Move-Item "$env:APPDATA\Blot" "$env:APPDATA\Typonom" }
+        if (-not (Get-ItemProperty $run -ErrorAction SilentlyContinue).Blot) { $new = $false }
+        Remove-ItemProperty $run -Name Blot -ErrorAction SilentlyContinue
+        Remove-Item (Join-Path (Split-Path $link) 'Blot.lnk') -ErrorAction SilentlyContinue; Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
+        Say 'Moved your settings over from Blot.'
+    }
+    # On for a new install only: an update keeps whatever was chosen in Typonom's menu.
+    if ($new) { Set-ItemProperty $run -Name Typonom -Value "`"$dir\Typonom.exe`"" }
 }
 Say "Installed in $dir" Green
 
 if ($quiet) { Say "Claude found: $([bool](Get-Claude))"; exit 0 }
+# Installing Claude Code and signing in happen in Anthropic's own installer and program, never through Typonom.
+$todo = $false
 if (-not (Get-Claude)) {
-    Say "Blot talks to Claude through Claude Code, which isn't on this PC yet." Yellow
-    if (Ask 'Install Claude Code from claude.ai now?') { & powershell -NoProfile -ExecutionPolicy Bypass -Command 'irm https://claude.ai/install.ps1 | iex' }
-}
-if (Get-Claude) {
+    $todo = $true; Say "One more step: Typonom needs Claude Code, which isn't on this PC yet." Yellow
+    Say 'Install it from https://claude.com/claude-code, run "claude" in a terminal and sign in.' Yellow
+    if (Ask 'Open that page now?') { Start-Process 'https://claude.com/claude-code' }
+} else {
     $a = $null; try { $a = (& claude auth status --json 2>$null | Out-String) | ConvertFrom-Json } catch { }
-    if (-not $a.loggedIn) { Say 'Sign in with your Claude subscription in the browser window that opens.' Yellow; & claude auth login }
-} else { Say 'Install Claude Code and sign in before you start Blot: https://claude.com/claude-code' Yellow }
-Start-Process "$dir\Blot.exe"
-Say "Blot is on your desktop. Find it later in the Start menu.`n" Green; Start-Sleep 3; exit 0
+    if (-not $a.loggedIn) { $todo = $true; Say 'One more step: run "claude" in a terminal and sign in with your Claude account.' Yellow }
+}
+if ($todo) { Say "Then open Typonom from the Start menu.`n" Green; Read-Host '  Press Enter to close' | Out-Null; exit 0 }
+Start-Process "$dir\Typonom.exe"
+Say "Typonom is on your desktop. Find it later in the Start menu.`n" Green; Start-Sleep 3; exit 0
 #=#FILE build.ps1
-# Builds Blot.exe with the C# compiler that ships inside Windows. Nothing to install.
+# Builds Typonom.exe with the C# compiler that ships inside Windows. Nothing to install.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
@@ -85,8 +98,8 @@ public class TlbImp : ITypeLibImporterNotifySink {
 
 $refs = 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Web.Extensions.dll','System.Xaml.dll',
         'WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll' | ForEach-Object { "/r:$fw\$_" }
-$out = Join-Path $root 'Blot.exe'
-$ico = Join-Path $obj 'blot.ico'
+$out = Join-Path $root 'Typonom.exe'
+$ico = Join-Path $obj 'typonom.ico'
 $common = @('/nologo','/target:winexe','/platform:x64','/optimize+','/codepage:65001','/warn:3',"/link:$interop",
             "/win32manifest:$root\src\app.manifest","/out:$out") + $refs + (Get-ChildItem "$root\src\*.cs" | ForEach-Object FullName)
 
@@ -94,7 +107,7 @@ function Invoke-Csc([string[]]$extra) {
     & "$fw\csc.exe" @common @extra
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 }
-# Blot draws its own icon, so the first build renders it and the second embeds it.
+# Typonom draws its own icon, so the first build renders it and the second embeds it.
 if (-not (Test-Path $ico)) {
     Invoke-Csc @()
     Start-Process $out -ArgumentList '--icon', "`"$ico`"" -Wait
@@ -121,7 +134,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-[assembly: AssemblyTitle("Blot")]
+[assembly: AssemblyTitle("Typonom")]
 [assembly: AssemblyDescription("A desktop pet that eats your typos")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
@@ -147,7 +160,7 @@ static class Log
 
 class Settings
 {
-    public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Blot");
+    public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Typonom");
     static readonly string file = Path.Combine(Dir, "settings.json");
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     readonly object gate = new object();
@@ -186,11 +199,11 @@ class Settings
 
     public static bool Autostart
     {
-        get { using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("Blot") != null; }
+        get { using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("Typonom") != null; }
         set
         {
             using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey))
-                if (value) k.SetValue("Blot", "\"" + Assembly.GetExecutingAssembly().Location + "\""); else k.DeleteValue("Blot", false);
+                if (value) k.SetValue("Typonom", "\"" + Assembly.GetExecutingAssembly().Location + "\""); else k.DeleteValue("Typonom", false);
         }
     }
 }
@@ -213,7 +226,7 @@ class App : Application
         if (args.Length == 2 && args[0] == "--ui") { Art.Ui(args[1]); return 0; }
         if (args.Length == 2 && args[0] == "--claude") return AskClaude(args[1]);
         bool first;
-        using (Mutex one = new Mutex(true, "Blot.SingleInstance", out first))
+        using (Mutex one = new Mutex(true, "Typonom.SingleInstance", out first))
         {
             if (!first) return 0;
             App a = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -362,9 +375,9 @@ class App : Application
 
     void HotKey()
     {
-        keys = new HwndSource(new HwndSourceParameters("Blot keys") { ParentWindow = new IntPtr(-3), WindowStyle = 0 });
+        keys = new HwndSource(new HwndSourceParameters("Typonom keys") { ParentWindow = new IntPtr(-3), WindowStyle = 0 });
         keys.AddHook(delegate(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x312) { handled = true; Native.MaskAlt(); Pressed(); } return IntPtr.Zero; });
-        if (!Native.RegisterHotKey(keys.Handle, 1, 1 | 2 | 0x4000, 0x42)) tray.Text = "Blot (Ctrl+Alt+B is taken by another app)";
+        if (!Native.RegisterHotKey(keys.Handle, 1, 1 | 2 | 0x4000, 0x42)) tray.Text = "Typonom (Ctrl+Alt+B is taken by another app)";
     }
     void Pressed()
     {
@@ -375,7 +388,7 @@ class App : Application
             speech.Say(t, pet.Bounds, view.Problem != null ? 7 : 3); return;
         }
         if (view.Sight == Sight.LookingAway) { speech.Say("I don\u2019t read " + view.Away + ".", pet.Bounds, 4); return; }
-        // An app Blot can't read, such as a code editor: fix the selection by way of the clipboard.
+        // An app Typonom can't read, such as a code editor: fix the selection by way of the clipboard.
         reader.Grab(delegate(string s, IntPtr h)
         {
             if (string.IsNullOrWhiteSpace(s) || s.IndexOf('\n') == s.Length - 1) { speech.Say("I can\u2019t see the text in this app. Select some, then press Ctrl+Alt+B.", pet.Bounds, 5); return; }
@@ -415,7 +428,7 @@ class App : Application
         Forms.ToolStripMenuItem f = new Forms.ToolStripMenuItem("Follow me to text boxes") { Checked = settings.Follow }; f.Click += delegate { settings.Follow = pet.Follow = !settings.Follow; settings.Save(); pet.React(view); }; m.Add(f);
         Forms.ToolStripMenuItem s = new Forms.ToolStripMenuItem("Start with Windows") { Checked = Settings.Autostart }; s.Click += delegate { Settings.Autostart = !Settings.Autostart; }; m.Add(s);
         m.Add(new Forms.ToolStripSeparator());
-        m.Add("Quit Blot", null, delegate { Quit(); });
+        m.Add("Quit Typonom", null, delegate { Quit(); });
     }
     Forms.ContextMenuStrip menu;
     void Menu(Point p) { Fill(menu.Items); Native.SetForegroundWindow(menu.Handle); menu.Show((int)p.X, (int)p.Y); }
@@ -423,13 +436,13 @@ class App : Application
     {
         menu = new Forms.ContextMenuStrip(); menu.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e) { Fill(menu.Items); e.Cancel = false; };
         System.Drawing.Icon icon; try { icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch (Exception) { icon = System.Drawing.SystemIcons.Application; }
-        tray = new Forms.NotifyIcon { Icon = icon, Text = "Blot", Visible = true, ContextMenuStrip = menu };
+        tray = new Forms.NotifyIcon { Icon = icon, Text = "Typonom", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += delegate(object s, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) panel.Open(pet.Bounds); };
     }
     void Quit() { tray.Visible = false; Native.UnregisterHotKey(keys.Handle, 1); reader.Dispose(); engine.Dispose(); Shutdown(); }
 }
 
-/// <summary>Renders Blot to files: its own icon at build time, and a pose sheet for eyeballing changes.</summary>
+/// <summary>Renders Typonom to files: its own icon at build time, and a pose sheet for eyeballing changes.</summary>
 static class Art
 {
     static BitmapSource Shot(Action<PetBody> pose, double px, Rect crop, Brush back)
@@ -510,7 +523,7 @@ static class Art
 #=#FILE src\app.manifest
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.0.0.0" name="Blot"/>
+  <assemblyIdentity version="1.0.0.0" name="Typonom"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
     <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
   </requestedPrivileges></security></trustInfo>
@@ -1272,7 +1285,7 @@ partial class PetBody : FrameworkElement
     void Ring(double x, double y) { foreach (double l in new[] { 0.42, 0.6 }) bits.Add(new Bit { Kind = 7, X = x, Y = y, Life = l, Max = l, S = 34 }); }
     public void Hearts() { for (int i = 0; i < 4; i++) bits.Add(new Bit { Kind = 1, X = (rnd.NextDouble() - 0.5) * 60, Y = -70, VX = (rnd.NextDouble() - 0.5) * 30, VY = -40 - rnd.NextDouble() * 30, Life = 1.2, Max = 1.2, S = 5 + rnd.NextDouble() * 4 }); }
     public void Stars() { for (int i = 0; i < 6; i++) bits.Add(new Bit { Kind = 5, X = (rnd.NextDouble() - 0.5) * 70, Y = -60, VX = (rnd.NextDouble() - 0.5) * 120, VY = -70 - rnd.NextDouble() * 60, Life = 0.9, Max = 0.9, S = 5 + rnd.NextDouble() * 3 }); }
-    /// <summary>Letters of the eaten word, starting at fromX (left of Blot) and drawn into the mouth.</summary>
+    /// <summary>Letters of the eaten word, starting at fromX (left of Typonom) and drawn into the mouth.</summary>
     public void Letters(string word, double fromX, double width)
     {
         int n = Math.Min(word.Length, 14);
@@ -1616,7 +1629,7 @@ class PetWindow : Window
 
     public PetWindow()
     {
-        Title = "Blot"; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = null; ShowInTaskbar = false; ShowActivated = false; Topmost = true;
+        Title = "Typonom"; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = null; ShowInTaskbar = false; ShowActivated = false; Topmost = true;
         ResizeMode = ResizeMode.NoResize; Width = Height = PetBody.Size; Content = Body; UseLayoutRounding = false; Cursor = Cursors.Hand;
         Native.Float(this, false, false);
         Rect w = Native.WorkArea(new Point(SystemParameters.PrimaryScreenWidth - 1, 10));
@@ -1668,7 +1681,7 @@ class PetWindow : Window
         if (nv.Sight != Sight.Watching || nv.Field.IsEmpty || !Follow || restIn == nv.App) return;
         double d = Native.Dpi(new Point(nv.Field.X + nv.Field.Width / 2, nv.Field.Y + nv.Field.Height / 2));
         Rect f = nv.Field, w = Native.WorkArea(new Point(f.X + f.Width / 2, f.Y + f.Height / 2));
-        // A tall box has room inside its corner; on a short one Blot sits on the top edge like a cat on a shelf.
+        // A tall box has room inside its corner; on a short one Typonom sits on the top edge like a cat on a shelf.
         Point p = f.Height > 170 * d ? new Point(f.Right - 58 * d, f.Bottom - 12 * d) : new Point(f.Right - 44 * d, f.Top + 3 * d);
         if (f.Height <= 170 * d && p.Y - 70 * d < w.Top) p.Y = f.Bottom + 66 * d;
         perch = new Point(Math.Max(w.Left + 40 * d, Math.Min(w.Right - 40 * d, p.X)), Math.Max(w.Top + 80 * d, Math.Min(w.Bottom, p.Y)));
@@ -2047,7 +2060,7 @@ using UIA;
 
 enum Sight { Nothing, Watching, LookingAway }
 
-/// <summary>What Blot sees right now. Immutable once published to the UI thread.</summary>
+/// <summary>What Typonom sees right now. Immutable once published to the UI thread.</summary>
 class View
 {
     public Sight Sight = Sight.Nothing;
@@ -2083,8 +2096,8 @@ class Reader : IDisposable
     {
         return Regex.IsMatch(label + " " + cls, @"message.?input|chat|composer|\bprompt\b", RegexOptions.IgnoreCase) && !Regex.IsMatch(cls, "monaco|inputarea|native-edit-context|xterm", RegexOptions.IgnoreCase);
     }
-    // Test runs set this so Blot only ever looks at the test windows.
-    static readonly string Only = Environment.GetEnvironmentVariable("BLOT_ONLY") ?? "";
+    // Test runs set this so Typonom only ever looks at the test windows.
+    static readonly string Only = Environment.GetEnvironmentVariable("TYPONOM_ONLY") ?? "";
     static bool OutOfBounds(IntPtr h) { return Only.Length > 0 && !Native.TitleOf(h).Contains(Only); }
     static readonly uint Own = (uint)Process.GetCurrentProcess().Id;
 
@@ -2156,7 +2169,7 @@ class Reader : IDisposable
         IntPtr fg = Native.GetForegroundWindow();
         uint pid = Native.PidOf(fg);
         if (pid == 0) return;
-        // While Blot's own panel has the keyboard, keep looking at the box the user came from.
+        // While Typonom's own panel has the keyboard, keep looking at the box the user came from.
         if (pid != Own) Acquire(fg, pid);
         else if (el != null && !Native.IsWindow(hwnd)) { Drop(); return; }
         if (el == null) { Emit(new View { Sight = away.Length > 0 ? Sight.LookingAway : Sight.Nothing }); return; }
@@ -2604,7 +2617,7 @@ class Reader : IDisposable
         });
     }
 
-    /// <summary>For apps Blot can't read: copy the selection, hand it over, paste the answer back.</summary>
+    /// <summary>For apps Typonom can't read: copy the selection, hand it over, paste the answer back.</summary>
     public void Grab(Action<string, IntPtr> done)
     {
         jobs.Add(delegate
@@ -2870,7 +2883,7 @@ class IssueCard : Slip
     public void Away() { Shown = null; if (IsVisible) Hide(); }
 }
 
-/// <summary>What Blot says, in its own handwriting. Buttons only when there is something to decide.</summary>
+/// <summary>What Typonom says, in its own handwriting. Buttons only when there is something to decide.</summary>
 class Speech : Slip
 {
     readonly DispatcherTimer gone = new DispatcherTimer(); public bool Sticky;
@@ -2885,7 +2898,7 @@ class Speech : Slip
     {
         Sticky = true;
         StackPanel s = new StackPanel();
-        TextBlock h = Look.T("I\u2019m Blot. I eat typos.", 19, "Text"); h.FontFamily = Look.Pen; s.Children.Add(h);
+        TextBlock h = Look.T("I\u2019m Typonom. I eat typos.", 19, "Text"); h.FontFamily = Look.Pen; s.Children.Add(h);
         TextBlock b = Look.T("When you click into a text box, I read what\u2019s in it, including text that was already there, and send it to Claude through your own subscription. I look away from password fields, password managers and terminals, and I never save what you write.", 13, "Muted");
         b.Margin = new Thickness(0, 6, 0, 12); b.LineHeight = 19; s.Children.Add(b);
         StackPanel r = new StackPanel { Orientation = Orientation.Horizontal };
@@ -2895,7 +2908,7 @@ class Speech : Slip
     }
 }
 
-/// <summary>Opens when Blot is clicked: every suggestion, and rewriting.</summary>
+/// <summary>Opens when Typonom is clicked: every suggestion, and rewriting.</summary>
 class PanelWindow : Slip
 {
     readonly StackPanel body = new StackPanel(), list = new StackPanel(), rewrite = new StackPanel();
@@ -2912,7 +2925,7 @@ class PanelWindow : Slip
 
     public PanelWindow(Settings s) : base(true)
     {
-        settings = s; Title = "Blot"; Paper.Width = 350; Paper.Padding = new Thickness(16, 14, 16, 12);
+        settings = s; Title = "Typonom"; Paper.Width = 350; Paper.Padding = new Thickness(16, 14, 16, 12);
         title.FontFamily = Look.Head; title.FontWeight = FontWeights.SemiBold;
         Button x = Look.Btn("\u2715", "Row", Shut); x.Padding = new Thickness(9, 5, 9, 5); AutomationProperties.SetName(x, "Close");
         DockPanel head = new DockPanel(); DockPanel.SetDock(x, Dock.Right); head.Children.Add(x); StackPanel ht = new StackPanel(); ht.Children.Add(title); ht.Children.Add(sub); head.Children.Add(ht);
@@ -2946,9 +2959,9 @@ class PanelWindow : Slip
         WrapPanel w = new WrapPanel { Margin = new Thickness(0, 7, 0, 3) };
         for (int i = 0; i < Chips.GetLength(0); i++) { string how = Chips[i, 1]; Button b = Look.Btn(Chips[i, 0], "Quiet", delegate { Go(how); }); b.Margin = new Thickness(0, 0, 6, 6); b.Padding = new Thickness(10, 6, 10, 6); w.Children.Add(b); }
         rewrite.Children.Add(w);
-        TextBlock hint = Look.T("Or tell Blot how: \u201Ctranslate to Spanish\u201D", 13, "Muted"); hint.IsHitTestVisible = false; hint.Margin = new Thickness(12, 0, 0, 0); hint.VerticalAlignment = VerticalAlignment.Center;
+        TextBlock hint = Look.T("Or tell Typonom how: \u201Ctranslate to Spanish\u201D", 13, "Muted"); hint.IsHitTestVisible = false; hint.Margin = new Thickness(12, 0, 0, 0); hint.VerticalAlignment = VerticalAlignment.Center;
         if (ask.Parent != null) ((Panel)ask.Parent).Children.Remove(ask);
-        ask.Text = ""; AutomationProperties.SetName(ask, "Tell Blot how to rewrite");
+        ask.Text = ""; AutomationProperties.SetName(ask, "Tell Typonom how to rewrite");
         ask.TextChanged += delegate { hint.Visibility = ask.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible; };
         ask.KeyDown -= AskKey; ask.KeyDown += AskKey;
         Grid g = new Grid(); g.Children.Add(ask); g.Children.Add(hint); rewrite.Children.Add(g);

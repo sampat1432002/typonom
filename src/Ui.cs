@@ -176,7 +176,7 @@ class IssueCard : Slip
     public void Away() { Shown = null; if (IsVisible) Hide(); }
 }
 
-/// <summary>What Blot says, in its own handwriting. Buttons only when there is something to decide.</summary>
+/// <summary>What Typonom says, in its own handwriting. Buttons only when there is something to decide.</summary>
 class Speech : Slip
 {
     readonly DispatcherTimer gone = new DispatcherTimer(); public bool Sticky;
@@ -191,7 +191,7 @@ class Speech : Slip
     {
         Sticky = true;
         StackPanel s = new StackPanel();
-        TextBlock h = Look.T("I\u2019m Blot. I eat typos.", 19, "Text"); h.FontFamily = Look.Pen; s.Children.Add(h);
+        TextBlock h = Look.T("I\u2019m Typonom. I eat typos.", 19, "Text"); h.FontFamily = Look.Pen; s.Children.Add(h);
         TextBlock b = Look.T("When you click into a text box, I read what\u2019s in it, including text that was already there, and send it to Claude through your own subscription. I look away from password fields, password managers and terminals, and I never save what you write.", 13, "Muted");
         b.Margin = new Thickness(0, 6, 0, 12); b.LineHeight = 19; s.Children.Add(b);
         StackPanel r = new StackPanel { Orientation = Orientation.Horizontal };
@@ -201,7 +201,7 @@ class Speech : Slip
     }
 }
 
-/// <summary>Opens when Blot is clicked: every suggestion, and rewriting.</summary>
+/// <summary>Opens when Typonom is clicked: every suggestion, and rewriting.</summary>
 class PanelWindow : Slip
 {
     readonly StackPanel body = new StackPanel(), list = new StackPanel(), rewrite = new StackPanel();
@@ -218,7 +218,7 @@ class PanelWindow : Slip
 
     public PanelWindow(Settings s) : base(true)
     {
-        settings = s; Title = "Blot"; Paper.Width = 350; Paper.Padding = new Thickness(16, 14, 16, 12);
+        settings = s; Title = "Typonom"; Paper.Width = 350; Paper.Padding = new Thickness(16, 14, 16, 12);
         title.FontFamily = Look.Head; title.FontWeight = FontWeights.SemiBold;
         Button x = Look.Btn("\u2715", "Row", Shut); x.Padding = new Thickness(9, 5, 9, 5); AutomationProperties.SetName(x, "Close");
         DockPanel head = new DockPanel(); DockPanel.SetDock(x, Dock.Right); head.Children.Add(x); StackPanel ht = new StackPanel(); ht.Children.Add(title); ht.Children.Add(sub); head.Children.Add(ht);
@@ -252,9 +252,9 @@ class PanelWindow : Slip
         WrapPanel w = new WrapPanel { Margin = new Thickness(0, 7, 0, 3) };
         for (int i = 0; i < Chips.GetLength(0); i++) { string how = Chips[i, 1]; Button b = Look.Btn(Chips[i, 0], "Quiet", delegate { Go(how); }); b.Margin = new Thickness(0, 0, 6, 6); b.Padding = new Thickness(10, 6, 10, 6); w.Children.Add(b); }
         rewrite.Children.Add(w);
-        TextBlock hint = Look.T("Or tell Blot how: \u201Ctranslate to Spanish\u201D", 13, "Muted"); hint.IsHitTestVisible = false; hint.Margin = new Thickness(12, 0, 0, 0); hint.VerticalAlignment = VerticalAlignment.Center;
+        TextBlock hint = Look.T("Or tell Typonom how: \u201Ctranslate to Spanish\u201D", 13, "Muted"); hint.IsHitTestVisible = false; hint.Margin = new Thickness(12, 0, 0, 0); hint.VerticalAlignment = VerticalAlignment.Center;
         if (ask.Parent != null) ((Panel)ask.Parent).Children.Remove(ask);
-        ask.Text = ""; AutomationProperties.SetName(ask, "Tell Blot how to rewrite");
+        ask.Text = ""; AutomationProperties.SetName(ask, "Tell Typonom how to rewrite");
         ask.TextChanged += delegate { hint.Visibility = ask.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible; };
         ask.KeyDown -= AskKey; ask.KeyDown += AskKey;
         Grid g = new Grid(); g.Children.Add(ask); g.Children.Add(hint); rewrite.Children.Add(g);

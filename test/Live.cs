@@ -28,7 +28,7 @@ static class Live {
   static void Keys(params byte[] ks) { foreach (byte k in ks) keybd_event(k, 0, 0, IntPtr.Zero); Array.Reverse(ks); foreach (byte k in ks) keybd_event(k, 0, 2, IntPtr.Zero); }
   static void Raise() { uint p, me = GetCurrentThreadId(), fg = GetWindowThreadProcessId(GetForegroundWindow(), out p); AttachThreadInput(me, fg, true); BringWindowToTop(win); SetForegroundWindow(win); AttachThreadInput(me, fg, false); }
 
-  /// <summary>Claude's first answer can take a while, so wait until Blot has drawn something red below the title bar.</summary>
+  /// <summary>Claude's first answer can take a while, so wait until Typonom has drawn something red below the title bar.</summary>
   static bool Underlined() {
     using (Bitmap b = new Bitmap(Area.Width, Area.Height)) {
       using (Graphics g = Graphics.FromImage(b)) g.CopyFromScreen(Area.Location, Point.Empty, Area.Size);
@@ -52,10 +52,10 @@ static class Live {
 
   [STAThread] static int Main(string[] a) {
     SetProcessDPIAware(); kind = a[0]; pre = a[1]; string text = a[2].Replace("\\n", "\r\n"), expect = a.Length > 3 ? a[3] : ""; int rc = 1;
-    int most = 5 * 60 * (int)(Environment.GetEnvironmentVariable("BLOT_WAIT_MIN") == null ? 8 : int.Parse(Environment.GetEnvironmentVariable("BLOT_WAIT_MIN")));
+    int most = 5 * 60 * (int)(Environment.GetEnvironmentVariable("TYPONOM_WAIT_MIN") == null ? 8 : int.Parse(Environment.GetEnvironmentVariable("TYPONOM_WAIT_MIN")));
     for (int i = 0; Idle() < 5000 || Process.GetProcessesByName("LogonUI").Length > 0; i++) { if (i > most) { Say("SKIPPED: the PC is in use or locked"); return 2; } Thread.Sleep(200); }
     if (kind.StartsWith("web") || kind == "notepad") {
-      string tag = "BLOT-LIVE" + Process.GetCurrentProcess().Id; Process p;
+      string tag = "TYPONOM-LIVE" + Process.GetCurrentProcess().Id; Process p;
       if (kind == "notepad") {
         string file = Path.Combine(Path.GetTempPath(), tag + ".txt"); File.WriteAllText(file, text); p = Process.Start("notepad.exe", "\"" + file + "\"");
       } else {
@@ -79,8 +79,8 @@ static class Live {
       }
       return rc;
     }
-    f = new Form { Text = "BLOT-LIVE test", StartPosition = FormStartPosition.Manual, Bounds = Area, BackColor = Color.White, Padding = new Padding(24, 150, 24, 24) };
-    f.Controls.Add(new Label { Text = "Blot is testing itself. Please don't touch the mouse or keyboard; this closes by itself.", AutoSize = true, Location = new Point(24, 18), Font = new Font("Segoe UI", 12), ForeColor = Color.DimGray });
+    f = new Form { Text = "TYPONOM-LIVE test", StartPosition = FormStartPosition.Manual, Bounds = Area, BackColor = Color.White, Padding = new Padding(24, 150, 24, 24) };
+    f.Controls.Add(new Label { Text = "Typonom is testing itself. Please don't touch the mouse or keyboard; this closes by itself.", AutoSize = true, Location = new Point(24, 18), Font = new Font("Segoe UI", 12), ForeColor = Color.DimGray });
     if (kind == "wpf") {
       var t = new System.Windows.Controls.TextBox { Text = text, FontSize = 20, AcceptsReturn = true, TextWrapping = System.Windows.TextWrapping.Wrap };
       f.Controls.Add(new System.Windows.Forms.Integration.ElementHost { Dock = DockStyle.Fill, Child = t }); get = () => (string)f.Invoke((Func<string>)(() => t.Text)); f.Shown += (s, e) => { t.Focus(); t.CaretIndex = t.Text.Length; };
