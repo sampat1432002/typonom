@@ -18,6 +18,7 @@ class View
     public string App = "", Text = "", Tone = "neutral", Problem;
     public string Away = "";                 // why it is looking away
     public Rect Field = Rect.Empty;          // physical pixels
+    public List<Rect> Lines;                 // where the text is, so the pet can keep off it; null when the app won't say
     public List<Issue> Issues = new List<Issue>();
     public bool Checking, Clean;
 }
@@ -107,6 +108,7 @@ class Reader : IDisposable
         ClaudeError err = engine.Error; v.Problem = err == null ? null : err.Message;
         System.Text.StringBuilder sb = new System.Text.StringBuilder();
         sb.Append(v.Sight).Append(v.App).Append(v.Away).Append(v.Field).Append(v.Tone).Append(v.Checking).Append(v.Clean).Append(v.Problem).Append(v.Text.Length).Append('|').Append(v.Text.GetHashCode());
+        if (v.Lines != null) sb.Append(v.Lines.Count).Append(v.Lines.LastOrDefault()).Append(v.Lines.FirstOrDefault());
         foreach (Issue i in v.Issues) { sb.Append(i.Off).Append(i.Key); foreach (Rect r in i.Rects) sb.Append(r); }
         string sig = sb.ToString();
         if (sig == lastSig) return;
@@ -143,13 +145,38 @@ class Reader : IDisposable
         List<Issue> next = Collect(paras, quiet, ref tone);
         if (stale || !Same(next, shown)) { Locate(next); stale = false; }
         tagRECT r = el.CurrentBoundingRectangle;
-        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Field = Box(r) };
+        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Field = Box(r) }; v.Lines = Lines(v.Field);
         foreach (Issue i in shown) { Measure(i, v.Field); v.Issues.Add(i); }
         v.Checking = fresh.Count > 0 && (engine.Busy || quiet <= 650);
         v.Clean = paras.Count > 0 && fresh.Count == 0 && shown.Count == 0;
         // Issues are shared with the UI thread, so publish copies.
         v.Issues = v.Issues.Select(delegate(Issue i) { Issue c = i.At(i.Off); c.Rects = i.Rects; return c; }).ToList();
         Emit(v);
+    }
+
+    List<Rect> lines; string linesOf; Rect linesIn; DateTime linesAt;
+    List<Rect> Lines(Rect field)
+    {
+        if (text.Trim().Length == 0) return new List<Rect>();
+        if (tp == null) return null;
+        if (text == linesOf && field == linesIn && (DateTime.UtcNow - linesAt).TotalMilliseconds < 700) return lines;
+        linesOf = text; linesIn = field; linesAt = DateTime.UtcNow; lines = null;
+        List<Rect> l = new List<Rect>();
+        try
+        {
+            IUIAutomationTextRangeArray a = tp.GetVisibleRanges();
+            for (int i = 0; a != null && i < a.Length && l.Count < 300; i++)
+            {
+                double[] q = a.GetElement(i).GetBoundingRectangles();
+                for (int k = 0; q != null && k + 3 < q.Length; k += 4)
+                {
+                    if (q[k + 2] < 1 || q[k + 3] < 1) continue;
+                    Rect b = new Rect(q[k], q[k + 1], q[k + 2], q[k + 3]); b.Intersect(field); if (!b.IsEmpty) l.Add(b);
+                }
+            }
+        }
+        catch (Exception) { return null; }
+        return lines = l.Count > 0 ? l : null;
     }
 
     static Rect Box(tagRECT r) { return r.right > r.left && r.bottom > r.top ? new Rect(r.left, r.top, r.right - r.left, r.bottom - r.top) : Rect.Empty; }

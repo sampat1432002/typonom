@@ -33,8 +33,12 @@ if (-not $quiet) {
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'; $old = "$env:LOCALAPPDATA\Programs\Blot"
     if ((Test-Path "$old\Blot.exe") -and (Test-Path "$old\src\Pets.cs")) {
         Get-Process Blot -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$old\Blot.exe" } | ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit(5000) | Out-Null }
-        if ((Test-Path "$env:APPDATA\Blot\settings.json") -and -not (Test-Path "$env:APPDATA\Typonom")) { Move-Item "$env:APPDATA\Blot" "$env:APPDATA\Typonom" }
-        if (-not (Get-ItemProperty $run -ErrorAction SilentlyContinue).Blot) { $new = $false }
+        if ((Test-Path "$env:APPDATA\Blot\settings.json") -and -not (Test-Path "$env:APPDATA\Typonom\settings.json")) {
+            New-Item -ItemType Directory -Force "$env:APPDATA\Typonom" | Out-Null; Copy-Item "$env:APPDATA\Blot\settings.json" "$env:APPDATA\Typonom"
+        }
+        # The Claude process Blot kept ready sits in that folder until it notices Blot has gone.
+        for ($i = 0; $i -lt 20 -and (Test-Path "$env:APPDATA\Blot"); $i++) { Remove-Item "$env:APPDATA\Blot" -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300 }
+        $new = [bool](Get-ItemProperty $run -ErrorAction SilentlyContinue).Blot      # started with Windows before, so it still does
         Remove-ItemProperty $run -Name Blot -ErrorAction SilentlyContinue
         Remove-Item (Join-Path (Split-Path $link) 'Blot.lnk') -ErrorAction SilentlyContinue; Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
         Say 'Moved your settings over from Blot.'

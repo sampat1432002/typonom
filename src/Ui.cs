@@ -332,7 +332,7 @@ class PetPicker : Slip
 {
     readonly List<PetBody> pets = new List<PetBody>(); readonly List<Button> cards = new List<Button>();
     readonly DispatcherTimer play = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) }; readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew(); double last;
-    public event Action<string> Chosen;
+    public event Action<string> Chosen; public event Action GuideWanted;
     public PetPicker() : base(true)
     {
         Title = "Choose a pet"; Paper.Padding = new Thickness(16, 14, 16, 16); Paper.Width = 372;
@@ -350,7 +350,7 @@ class PetPicker : Slip
             Button k = Look.Btn(c, "Quiet", delegate { Hide(); if (Chosen != null) Chosen(key); }); k.Margin = new Thickness(4); k.Padding = new Thickness(8, 8, 8, 12); AutomationProperties.SetName(k, b[1] + ". " + b[2]);
             k.MouseEnter += delegate { body.Bump(5); body.Splash(5); }; cards.Add(k); g.Children.Add(k);
         }
-        s.Children.Add(g); Paper.Child = s;
+        s.Children.Add(g); Button learn = Look.Btn("What makes them angry, shy or sleepy?", "Row", delegate { if (GuideWanted != null) GuideWanted(); }); learn.HorizontalAlignment = HorizontalAlignment.Center; learn.Margin = new Thickness(0, 10, 0, -8); s.Children.Add(learn); Paper.Child = s;
         play.Tick += delegate
         {
             double now = clock.Elapsed.TotalSeconds, dt = Math.Min(0.05, now - last); last = now;

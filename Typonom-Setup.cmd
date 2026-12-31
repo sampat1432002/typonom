@@ -41,8 +41,12 @@ if (-not $quiet) {
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'; $old = "$env:LOCALAPPDATA\Programs\Blot"
     if ((Test-Path "$old\Blot.exe") -and (Test-Path "$old\src\Pets.cs")) {
         Get-Process Blot -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$old\Blot.exe" } | ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit(5000) | Out-Null }
-        if ((Test-Path "$env:APPDATA\Blot\settings.json") -and -not (Test-Path "$env:APPDATA\Typonom")) { Move-Item "$env:APPDATA\Blot" "$env:APPDATA\Typonom" }
-        if (-not (Get-ItemProperty $run -ErrorAction SilentlyContinue).Blot) { $new = $false }
+        if ((Test-Path "$env:APPDATA\Blot\settings.json") -and -not (Test-Path "$env:APPDATA\Typonom\settings.json")) {
+            New-Item -ItemType Directory -Force "$env:APPDATA\Typonom" | Out-Null; Copy-Item "$env:APPDATA\Blot\settings.json" "$env:APPDATA\Typonom"
+        }
+        # The Claude process Blot kept ready sits in that folder until it notices Blot has gone.
+        for ($i = 0; $i -lt 20 -and (Test-Path "$env:APPDATA\Blot"); $i++) { Remove-Item "$env:APPDATA\Blot" -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300 }
+        $new = [bool](Get-ItemProperty $run -ErrorAction SilentlyContinue).Blot      # started with Windows before, so it still does
         Remove-ItemProperty $run -Name Blot -ErrorAction SilentlyContinue
         Remove-Item (Join-Path (Split-Path $link) 'Blot.lnk') -ErrorAction SilentlyContinue; Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
         Say 'Moved your settings over from Blot.'
@@ -211,7 +215,7 @@ class Settings
 class App : Application
 {
     Settings settings; Engine engine; Reader reader;
-    PetWindow pet; Underlines lines; IssueCard card; PanelWindow panel; Speech speech; PetPicker picker;
+    PetWindow pet; Underlines lines; IssueCard card; PanelWindow panel; Speech speech; PetPicker picker; PetGuide guide;
     Forms.NotifyIcon tray; HwndSource keys;
     View view = new View();
     string hot; DateTime hotSince, coldSince; string lastProblem; string lastApp = "";
@@ -273,7 +277,7 @@ class App : Application
 
         lines = new Underlines(); card = new IssueCard(); speech = new Speech(); panel = new PanelWindow(settings);
         pet = new PetWindow { Follow = settings.Follow, Covered = settings.Paused }; pet.Body.Breed = settings.Pet; pet.Show();
-        picker = new PetPicker(); picker.Chosen += delegate(string b) { settings.Pet = b; settings.Save(); pet.Become(b); };
+        guide = new PetGuide(); picker = new PetPicker(); picker.GuideWanted += Guide; picker.Chosen += delegate(string b) { settings.Pet = b; settings.Save(); pet.Become(b); };
         pet.Clicked += delegate { picker.Hide(); if (panel.IsVisible) panel.Shut(); else { card.Away(); if (!speech.Sticky) speech.Hide(); panel.Open(pet.Bounds); } };
         pet.MenuWanted += Menu;
         card.Fix += delegate(Issue i) { card.Away(); Eat(i, null); }; card.Dismiss += Dismiss;
@@ -409,7 +413,8 @@ class App : Application
 
     // ---- tray and menu ----
 
-    void Pets() { panel.Shut(); card.Away(); picker.Open(pet.Bounds, settings.Pet); }
+    void Guide() { panel.Shut(); card.Away(); picker.Hide(); guide.Open(pet.Bounds, settings.Pet); }
+    void Pets() { panel.Shut(); card.Away(); guide.Hide(); picker.Open(pet.Bounds, settings.Pet); }
     void TogglePause()
     {
         settings.Paused = !settings.Paused; settings.Save(); pet.Covered = settings.Paused; if (!settings.Paused) engine.Retry();
@@ -419,6 +424,7 @@ class App : Application
     {
         m.Clear();
         m.Add("Choose a pet\u2026", null, delegate { Pets(); });
+        m.Add("Pet guide\u2026", null, delegate { Guide(); });
         m.Add(settings.Paused ? "Resume watching" : "Pause watching", null, delegate { TogglePause(); });
         if (lastApp.Length > 0)
         {
@@ -477,7 +483,7 @@ static class Art
         foreach (Mood m in Enum.GetValues(typeof(Mood))) { Mood k = m; add(k.ToString(), delegate(PetBody b) { b.Mood = k; if (k == Mood.Found) b.Count = 3; settle(b); if (k == Mood.Eating) { b.Mouth = 1; b.Letters("becuase", -110, 70); } if (k == Mood.Idle) b.Tick = 2; }); }
         add("angry", delegate(PetBody b) { b.Tone = "angry"; settle(b); }); add("formal", delegate(PetBody b) { b.Tone = "formal"; settle(b); });
         add("flying up", delegate(PetBody b) { b.Air = 60; b.Vel = new Vector(900, -700); settle(b); }); add("flying left", delegate(PetBody b) { b.Air = 60; b.Vel = new Vector(-900, 300); settle(b); });
-        add("landing", delegate(PetBody b) { b.Bump(9); b.Splash(9); }); add("chewing", delegate(PetBody b) { b.Chew(); }); add("walking", delegate(PetBody b) { b.Walk = 1; });
+        add("landing", delegate(PetBody b) { b.Bump(9); b.Splash(9); }); add("chewing", delegate(PetBody b) { b.Chew(); }); add("walking", delegate(PetBody b) { b.Walk = 1; }); add("sorry", delegate(PetBody b) { b.Sorry(); b.Step(0.1, new Vector()); });
         int cols = poses.Count, cell = 130, rows = PetBody.Breeds.Length * 2; DrawingVisual v = new DrawingVisual();
         using (DrawingContext dc = v.RenderOpen())
             for (int r = 0; r < rows; r++) for (int i = 0; i < cols; i++)
@@ -502,10 +508,10 @@ static class Art
             IssueCard c = new IssueCard(); c.Present(one, off); IssueCard d = new IssueCard(); d.Present(three, off);
             Speech w = new Speech(); w.Welcome(off, delegate { }, delegate { }); Speech y = new Speech(); y.Say("Nothing to fix here.", off, 9);
             PanelWindow p = new PanelWindow(new Settings()) { Busy = delegate { }, GetScope = delegate(Action<Scope> f) { f(new Scope { Text = "x" }); } }; p.Open(off); p.Show(new View { Sight = Sight.Watching, Tone = "friendly", Issues = new List<Issue> { one, two, three } });
-            PetPicker k = new PetPicker(); k.Open(off, "cursor");
-            foreach (Window x in new Window[] { c, d, y, w, p, k })
+            PetPicker k = new PetPicker(); k.Open(off, "cursor"); PetGuide g = new PetGuide(); g.Open(off, "drop");
+            foreach (Window x in new Window[] { c, d, y, w, p, k, g })
             {
-                x.UpdateLayout(); if (x == k) for (int i = 0; i < 1; i++) { DispatcherFrame fr = new DispatcherFrame(); DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) }; t.Tick += delegate { t.Stop(); fr.Continue = false; }; t.Start(); Dispatcher.PushFrame(fr); }
+                x.UpdateLayout(); if (x == k || x == g) for (int i = 0; i < 1; i++) { DispatcherFrame fr = new DispatcherFrame(); DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1100) }; t.Tick += delegate { t.Stop(); fr.Continue = false; }; t.Start(); Dispatcher.PushFrame(fr); }
                 RenderTargetBitmap r = new RenderTargetBitmap((int)x.ActualWidth, (int)x.ActualHeight, 96, 96, PixelFormats.Pbgra32); r.Render((Visual)x.Content); shots.Add(r); x.Hide();
             }
         }
@@ -513,11 +519,11 @@ static class Art
         using (DrawingContext dc = v.RenderOpen())
             for (int t = 0; t < 2; t++)
             {
-                dc.DrawRectangle(t == 0 ? Brushes.WhiteSmoke : new SolidColorBrush(Color.FromRgb(38, 40, 48)), null, new Rect(0, t * 640, 1560, 640)); double y0 = t * 640 + 8, y1 = y0;
-                for (int i = 0; i < 3; i++) { BitmapSource b = shots[t * 6 + i]; dc.DrawImage(b, new Rect(4, y0, b.PixelWidth, b.PixelHeight)); y0 += b.PixelHeight; }
-                double x = 380; foreach (int i in new[] { 3, 4, 5 }) { BitmapSource b = shots[t * 6 + i]; dc.DrawImage(b, new Rect(x, y1, b.PixelWidth, b.PixelHeight)); x += b.PixelWidth + 4; }
+                dc.DrawRectangle(t == 0 ? Brushes.WhiteSmoke : new SolidColorBrush(Color.FromRgb(38, 40, 48)), null, new Rect(0, t * 640, 1930, 640)); double y0 = t * 640 + 8, y1 = y0;
+                for (int i = 0; i < 3; i++) { BitmapSource b = shots[t * 7 + i]; dc.DrawImage(b, new Rect(4, y0, b.PixelWidth, b.PixelHeight)); y0 += b.PixelHeight; }
+                double x = 380; foreach (int i in new[] { 3, 4, 5, 6 }) { BitmapSource b = shots[t * 7 + i]; dc.DrawImage(b, new Rect(x, y1, b.PixelWidth, b.PixelHeight)); x += b.PixelWidth + 4; }
             }
-        RenderTargetBitmap o = new RenderTargetBitmap(1560, 1280, 96, 96, PixelFormats.Pbgra32); o.Render(v); File.WriteAllBytes(file, Png(o));
+        RenderTargetBitmap o = new RenderTargetBitmap(1930, 1280, 96, 96, PixelFormats.Pbgra32); o.Render(v); File.WriteAllBytes(file, Png(o));
     }
 }
 #=#FILE src\app.manifest
@@ -707,6 +713,8 @@ static class Ink
         ok("prose filter", IsProse("this is fine text") && !IsProse("https://example.com/a?b=1") && !IsProse("hello"));
 
         ok("reads chat boxes in editors, not code or terminals", Reader.IsChat("Message input", "messageInput_cKsPxg") && !Reader.IsChat("Chat.cs, Editor Group 1", "inputarea monaco-mouse-cursor-text") && !Reader.IsChat("Terminal 1, prompt", "xterm-helper-textarea") && !Reader.IsChat("Search", "input"));
+
+        ok("the pet stays off the text", Room.SelfTest());
 
         string[] para = { "I buyed teh milk.", "All good here." };
         Verdict[] v = Parse("```json\n{\"tone\":\"friendly\",\"issues\":[{\"p\":0,\"b\":\"I\",\"q\":\"buyed\",\"f\":\"bought\",\"t\":\"grammar\",\"w\":\"x\"}," +
@@ -1035,6 +1043,90 @@ Reply with only the rewritten text: no quotes around it, no preamble, no notes."
     }
     public void Dispose() { idle.Dispose(); if (checker != null) checker.Dispose(); if (spare != null) spare.Dispose(); if (rewriter != null) rewriter.Dispose(); }
 }
+#=#FILE src\Guide.cs
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+
+/// <summary>The rulebook: every mood, how to bring it out, and the pet acting it out live.</summary>
+class PetGuide : Slip
+{
+    class Act { public string Name, How; public Action<PetBody, double, double> Play; }       // Play gets the seconds into the scene, now and one frame ago
+    static Act A(string name, string how, Action<PetBody, double, double> play) { return new Act { Name = name, How = how, Play = play }; }
+    static Action<PetBody, double, double> Feels(string tone) { return delegate(PetBody b, double u, double was) { b.Tone = tone; }; }
+    static bool At(double t, double u, double was) { return was < t && u >= t; }
+
+    static readonly Act[] Writing = {
+        A("Angry", "Write something cross, like \u201CThis is unacceptable. I want my money back!\u201D It turns red, glares and lets off steam.", Feels("angry")),
+        A("Excited", "Share great news, like \u201CWe won! I can\u2019t believe we did it!\u201D It fills the air with stars.", Feels("excited")),
+        A("Sad", "Write something sad, like \u201CI really miss my old home.\u201D It sheds a tear with you.", Feels("sad")),
+        A("Worried", "Sound unsure, like \u201CI\u2019m nervous this won\u2019t be ready in time.\u201D It breaks into a sweat.", Feels("worried")),
+        A("Friendly", "Be warm, like \u201CThanks so much, you made my day!\u201D It blushes.", Feels("friendly")),
+        A("Confident", "Be sure of yourself, like \u201CI know we can deliver this by Friday.\u201D It raises an eyebrow and smirks.", Feels("confident")),
+        A("Formal", "Write a proper letter, like \u201CDear Sir or Madam, please find my application enclosed.\u201D It puts on a bow tie.", Feels("formal")) };
+    static readonly Act[] Doing = {
+        A("Hungry", "Leave a typo in, hover over it and click Fix. It eats the wrong word.", delegate(PetBody b, double u, double was)
+        {
+            b.Count = u < 0.8 ? 1 : 0; b.Mood = u < 0.8 ? Mood.Found : u < 1.9 ? Mood.Eating : u < 3 ? Mood.Happy : Mood.Idle;
+            b.Mouth = u > 0.8 && u < 1.2 ? 1 : 0; if (At(0.8, u, was)) b.Letters("becuase", -110, 70); if (At(1.2, u, was)) b.Chew();
+        }),
+        A("Proud", "Press Ctrl+Alt+B to fix everything in the box. It celebrates with stars.", delegate(PetBody b, double u, double was) { b.Mood = u < 2.4 ? Mood.Happy : Mood.Idle; if (At(0.2, u, was)) { b.Bump(-4.5); b.Stars(); b.Tick = 2.2; } }),
+        A("Ticklish", "Rub the mouse back and forth over it. It loves you for it.", delegate(PetBody b, double u, double was) { b.Mood = u < 2.4 ? Mood.Happy : Mood.Idle; if (At(0.2, u, was) || At(1.1, u, was)) { b.Bump(-4); b.Hearts(); } }),
+        A("Startled", "Pick it up with the mouse, then throw it. It bounces off the edges of the screen.", delegate(PetBody b, double u, double was) { b.Mood = u < 2.2 ? Mood.Held : Mood.Idle; if (At(2.2, u, was)) { b.Bump(9); b.Splash(9); } }),
+        A("Shy", "Click into a password box. It covers its eyes and doesn\u2019t read a thing.", delegate(PetBody b, double u, double was) { b.Mood = Mood.EyesCovered; }),
+        A("Sorry", "Keep typing until your words reach it. It hops aside and apologises.", delegate(PetBody b, double u, double was) { if (At(0.3, u, was)) { b.Bump(5); b.Sorry(); } }),
+        A("Sleepy", "Leave your PC alone for a little over a minute. It nods off.", delegate(PetBody b, double u, double was) { b.Mood = Mood.Asleep; }) };
+
+    const double Scene = 4;
+    readonly Canvas stage = new Canvas { Height = 156, ClipToBounds = true };
+    readonly TextBlock title = Look.T("", 16, "Text"), how = Look.T("", 13, "Text");
+    readonly Dictionary<Act, Button> chips = new Dictionary<Act, Button>();
+    readonly DispatcherTimer play = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) }; readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+    PetBody body; Act act = Writing[0]; string breed = "drop"; double last, began;
+
+    public PetGuide() : base(true)
+    {
+        Title = "Pet guide"; Paper.Padding = new Thickness(16, 14, 16, 12); Paper.Width = 372;
+        StackPanel s = new StackPanel(); DockPanel head = new DockPanel();
+        Button x = Look.Btn("\u2715", "Row", Hide); x.Padding = new Thickness(9, 5, 9, 5); AutomationProperties.SetName(x, "Close"); DockPanel.SetDock(x, Dock.Right); head.Children.Add(x);
+        TextBlock h = Look.T("Pet guide", 20, "Text"); h.FontFamily = Look.Head; h.FontWeight = FontWeights.SemiBold; head.Children.Add(h); s.Children.Add(head);
+        Border b = new Border { CornerRadius = new CornerRadius(10), Child = stage, Margin = new Thickness(0, 8, 0, 10) }; b.SetResourceReference(Border.BackgroundProperty, "Wash"); s.Children.Add(b);
+        title.FontFamily = Look.Head; title.FontWeight = FontWeights.SemiBold; s.Children.Add(title);
+        how.MinHeight = 54; how.Margin = new Thickness(0, 2, 0, 8); AutomationProperties.SetLiveSetting(how, AutomationLiveSetting.Polite); s.Children.Add(how);
+        Group(s, "It feels what you write", Writing); Group(s, "It reacts to what you do", Doing);
+        s.Children.Add(Look.T("Any words with the right feeling will do. Write a full sentence and pause for a second.", 12, "Muted")); Paper.Child = s;
+        play.Tick += delegate
+        {
+            double now = clock.Elapsed.TotalSeconds, dt = Math.Min(0.05, now - last), u = (now - began) % Scene, was = u - (now - last); last = now;
+            act.Play(body, u, was); Point m = Mouse.GetPosition(body);
+            Vector look = new Vector((m.X - PetBody.Size / 2) / 110, (m.Y - PetBody.GroundY + 50) / 110); if (look.Length > 1) look.Normalize(); body.Look = look;
+            body.Step(dt, new Vector());
+        };
+        IsVisibleChanged += delegate { if (IsVisible) play.Start(); else play.Stop(); };
+        PreviewKeyDown += delegate(object o, KeyEventArgs e) { if (e.Key == Key.Escape) Hide(); };
+    }
+    void Group(StackPanel s, string name, Act[] acts)
+    {
+        TextBlock t = Look.T(name, 13, "Text"); t.FontWeight = FontWeights.SemiBold; t.Margin = new Thickness(0, 4, 0, 6); s.Children.Add(t);
+        WrapPanel w = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+        foreach (Act a in acts) { Act k = a; Button c = Look.Btn(a.Name, "Quiet", delegate { Show(k); }); c.Margin = new Thickness(0, 0, 6, 6); chips[a] = c; w.Children.Add(c); }
+        s.Children.Add(w);
+    }
+    void Show(Act a)
+    {
+        act = a; title.Text = a.Name; how.Text = a.How;
+        foreach (KeyValuePair<Act, Button> c in chips) c.Value.SetResourceReference(Control.BackgroundProperty, c.Key == a ? "Hover" : "Wash");
+        stage.Children.Clear(); body = new PetBody { Breed = breed, IsHitTestVisible = false }; stage.Children.Add(body);
+        Canvas.SetLeft(body, (Paper.Width - 34 - PetBody.Size) / 2); Canvas.SetTop(body, stage.Height - 10 - PetBody.GroundY); began = last = clock.Elapsed.TotalSeconds;
+    }
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e) { e.Cancel = true; Hide(); }
+    public void Open(Rect pet, string which) { breed = which; Show(act); ShowNear(pet, true); Activate(); }
+}
 #=#FILE src\Native.cs
 using System;
 using System.Collections.Generic;
@@ -1256,6 +1348,10 @@ partial class PetBody : FrameworkElement
     public double Mouth;                            // 0 closed .. 1 wide open
     public Vector Look;
     public bool Outline = true;
+    double sorry; string words = "";                // seconds left to apologise, and what it says
+    static readonly string[] Manners = { "Oops, sorry!", "Sorry, my bad!", "After you!", "Excuse me!" };
+    public bool Apologising { get { return sorry > 0; } }
+    public void Sorry() { words = Manners[rnd.Next(Manners.Length)]; sorry = 2.4; tipV += 5; Bump(3); }
 
     public PetBody() { Width = Height = Size; }
 
@@ -1314,7 +1410,7 @@ partial class PetBody : FrameworkElement
         }
         squash = Math.Max(-0.42, Math.Min(0.5, squash)); tip = Math.Max(-1.1, Math.Min(1.1, tip));
         nextBlink -= dt; if (nextBlink < 0) { blink = 0.15; nextBlink = 1.8 + rnd.NextDouble() * 4; }
-        blink = Math.Max(0, blink - dt); chew = Math.Max(0, chew - dt); Tick = Math.Max(0, Tick - dt);
+        blink = Math.Max(0, blink - dt); chew = Math.Max(0, chew - dt); if (sorry > 1.4 && sorry - dt <= 1.4) tipV -= 5; sorry = Math.Max(0, sorry - dt); Tick = Math.Max(0, Tick - dt);
         StepBreed(dt);
         flush += ((Tone == "angry" && Awake ? 1 : 0) - flush) * Math.Min(1, dt * 3);
 
@@ -1337,7 +1433,7 @@ partial class PetBody : FrameworkElement
         InvalidateVisual();
     }
     /// <summary>Nothing left to animate but breathing.</summary>
-    public bool Still { get { return bits.Count == 0 && blink <= 0 && chew <= 0 && Tick <= 0 && Math.Abs(squashV) < 0.3 && Math.Abs(tipV) < 0.3; } }
+    public bool Still { get { return bits.Count == 0 && sorry <= 0 && blink <= 0 && chew <= 0 && Tick <= 0 && Math.Abs(squashV) < 0.3 && Math.Abs(tipV) < 0.3; } }
     bool Awake { get { return Mood == Mood.Idle || Mood == Mood.Found || Mood == Mood.Happy; } }
 
     // ---- drawing ----
@@ -1416,7 +1512,7 @@ partial class PetBody : FrameworkElement
             dc.Pop(); mouthY *= sy; badgeY *= sy;
         }
         foreach (Bit b in bits) if (b.Kind != 0 && b.Kind != 7) Draw(dc, b);
-        Badge(dc);
+        Badge(dc); if (sorry > 0) Bubble(dc);
         dc.Pop(); dc.Pop();
     }
 
@@ -1463,7 +1559,7 @@ partial class PetBody : FrameworkElement
         bool closed = blink > 0 || chew > 0 && Mood == Mood.Eating;
         Vector lk = Look; if (lk.Length > 1) lk.Normalize();
 
-        if (Tone == "friendly" || Mood == Mood.Happy) foreach (int k in new[] { -1, 1 }) dc.DrawEllipse(Cheek, null, new Point(k * (ex + 10.5), 11), 6, 3.6);
+        if (Tone == "friendly" || Mood == Mood.Happy || sorry > 0) foreach (int k in new[] { -1, 1 }) dc.DrawEllipse(Cheek, null, new Point(k * (ex + 10.5), 11), 6, 3.6);
 
         foreach (int k in new[] { -1, 1 })
         {
@@ -1493,7 +1589,7 @@ partial class PetBody : FrameworkElement
             }
             Brush brow = style == 2 ? Cream : Night;
             if (Tone == "angry") dc.DrawLine(P(brow, 4), new Point(c.X - k * 9, -7), new Point(c.X + k * 9, -14));
-            else if (Tone == "worried" || Tone == "sad") dc.DrawLine(P(brow, 3), new Point(c.X - k * 7, -16), new Point(c.X + k * 8, -12));
+            else if (Tone == "worried" || Tone == "sad" || sorry > 0) dc.DrawLine(P(brow, 3), new Point(c.X - k * 7, -16), new Point(c.X + k * 8, -12));
             else if (Tone == "confident") dc.DrawLine(P(brow, 3.4), new Point(c.X - 8, k > 0 ? -17 : -11), new Point(c.X + 8, k > 0 ? -15 : -11));
         }
 
@@ -1548,6 +1644,15 @@ partial class PetBody : FrameworkElement
         dc.Pop(); dc.Pop();
     }
 
+    void Bubble(DrawingContext dc)
+    {
+        double z = Math.Min(1, (2.4 - sorry) * 7) / Scale;
+        FormattedText f = Text(words, Serif, 13, Night); double w = f.Width + 20, h = 25;
+        dc.PushOpacity(Math.Min(1, sorry * 3)); dc.PushTransform(new TranslateTransform(0, -106)); dc.PushTransform(new ScaleTransform(z, z));
+        Geometry b = Geometry.Combine(new RectangleGeometry(new Rect(-w / 2, -h - 7, w, h), 12, 12), Shape(true, -5, -9, 5, -9, 0, 0), GeometryCombineMode.Union, null);
+        dc.DrawGeometry(White, P(B(255, 0xC9D2F2), 1.4), b); dc.DrawText(f, new Point(-f.Width / 2, -h - 7 + (h - f.Height) / 2));
+        dc.Pop(); dc.Pop(); dc.Pop();
+    }
     void Badge(DrawingContext dc)
     {
         Point c = new Point(badgeX, badgeY);
@@ -1618,6 +1723,7 @@ class PetWindow : Window
     double last, dpi = 1;
     Point at, from, to; Vector v, lastV; double hopT, hopFor, hopArc, crouch;
     Point? perch; string restIn;
+    List<Rect> taken; int spot; string spotApp = ""; Rect spotFor; double manners;        // where the text is, which place by the box it has, and when it last apologised
     double stay, wander = 9, happy, petted;
     Point grab, pressAt; bool pressed; Point lastCursor;
     Action onLand;
@@ -1677,15 +1783,22 @@ class PetWindow : Window
         if (nv.Clean && !view.Clean && nv.Sight == Sight.Watching) { Body.Tick = 2.2; if (wasDirty) Cheer(); }
         view = nv;
         Body.Count = nv.Issues.Count; Body.Tone = nv.Sight == Sight.Watching ? nv.Tone : "neutral";
-        perch = null;
-        if (nv.Sight != Sight.Watching || nv.Field.IsEmpty || !Follow || restIn == nv.App) return;
-        double d = Native.Dpi(new Point(nv.Field.X + nv.Field.Width / 2, nv.Field.Y + nv.Field.Height / 2));
-        Rect f = nv.Field, w = Native.WorkArea(new Point(f.X + f.Width / 2, f.Y + f.Height / 2));
-        // A tall box has room inside its corner; on a short one Typonom sits on the top edge like a cat on a shelf.
-        Point p = f.Height > 170 * d ? new Point(f.Right - 58 * d, f.Bottom - 12 * d) : new Point(f.Right - 44 * d, f.Top + 3 * d);
-        if (f.Height <= 170 * d && p.Y - 70 * d < w.Top) p.Y = f.Bottom + 66 * d;
-        perch = new Point(Math.Max(w.Left + 40 * d, Math.Min(w.Right - 40 * d, p.X)), Math.Max(w.Top + 80 * d, Math.Min(w.Bottom, p.Y)));
+        perch = null; taken = null;
+        if (nv.Sight != Sight.Watching || nv.Field.IsEmpty) return;
+        Rect f = nv.Field; Point mid = new Point(f.X + f.Width / 2, f.Y + f.Height / 2); double d = Native.Dpi(mid); Rect w = Native.WorkArea(mid);
+        taken = Room.Taken(f, nv.Lines, d);
+        if (!Follow || restIn == nv.App) return;
+        bool other = spotApp != nv.App || Math.Abs(f.X - spotFor.X) + Math.Abs(f.Y - spotFor.Y) + Math.Abs(f.Width - spotFor.Width) > 60 * d;
+        if (other || nv.Text.Trim().Length == 0) spot = 0;
+        spotApp = nv.App; spotFor = f;
+        List<Point> spots = Room.Spots(f, w, d); int pick = Room.Pick(spots, taken, w, d, spot); bool full = pick < 0;
+        if (full) pick = Room.Last(f, d);
+        // It was sitting where the words are going: get out of the way, politely.
+        if (!other && !full && pick != spot && way == Way.Stand && (at - spots[Math.Min(spot, spots.Count - 1)]).Length < 20 * d) Sorry();
+        spot = pick; Point p = spots[pick];
+        perch = new Point(Math.Max(w.Left + 40 * d, Math.Min(w.Right - 32 * d, p.X)), Math.Max(w.Top + 68 * d, Math.Min(w.Bottom, p.Y)));
     }
+    void Sorry() { double now = clock.Elapsed.TotalSeconds; if (now < manners) return; manners = now + 30; Body.Sorry(); }
 
     /// <summary>Hop next to a word, eat it, and call back at the bite.</summary>
     public void Eat(Rect word, string letters, Action bite)
@@ -1779,15 +1892,25 @@ class PetWindow : Window
             }
             else if (at.Y < wa.Bottom - 2) { way = Way.Fall; v = new Vector(); }     // nothing to sit on any more
             else if (at.Y > wa.Bottom + 2) at.Y = wa.Bottom;
-            else if (!Calm && idleMs < 60000 && (wander -= dt) < 0)
+            else if (Room.Hits(taken, Room.Body(at, Body.Scale, dpi)))
+            {
+                // On the ground in front of the text: step to one side, if there is one.
+                foreach (double x in new[] { Beside(1), Beside(-1) })
+                {
+                    Point g = new Point(x, at.Y); Rect b = Room.Body(g, 1, dpi);
+                    if (b.Left < wa.Left || b.Right > wa.Right || Room.Hits(taken, b)) continue;
+                    Sorry(); Hop(g, null, false); break;
+                }
+            }
+            else if (!Calm && idleMs > 3000 && idleMs < 60000 && (wander -= dt) < 0)       // only strolls while the user pauses
             {
                 wander = 14 + rnd.NextDouble() * 22;
                 double x = Math.Max(wa.Left + 60 * dpi, Math.Min(wa.Right - 60 * dpi, at.X + (rnd.NextDouble() - 0.5) * 520 * dpi));
-                to = new Point(x, at.Y); way = Way.Walk;
+                to = new Point(x, at.Y); Rect path = Room.Body(at, 1, dpi); path.Union(Room.Body(to, 1, dpi)); if (!Room.Hits(taken, path)) way = Way.Walk;
             }
         }
         if (way != Way.Walk) Body.Walk = 0;
-        double want = perch != null || stay > 0 && Body.Scale < 0.8 ? 0.62 : 1;
+        double want = perch != null || stay > 0 && Body.Scale < 0.8 ? Room.Small : 1;
         Body.Scale += (want - Body.Scale) * Math.Min(1, dt * 9);
 
         if (way == Way.Drag) Body.Mood = Mood.Held;
@@ -1809,10 +1932,14 @@ class PetWindow : Window
         Body.Step(dt, acc);
         if (at != prev || placed != at) Place();
         // A pet is on screen all day, so it only gets the frames it needs: it costs about 3 ms each.
+        // Nowhere to go: turn see-through while the user types.
+        double seen = idleMs < 2500 && way != Way.Drag && way != Way.Hop && stay <= 0 && Room.Hits(taken, Room.Body(at, Body.Scale, dpi)) ? 0.18 : 1;
+        if (Math.Abs(seen - Opacity) > 0.01) Opacity += (seen - Opacity) * Math.Min(1, dt * 12); else if (Opacity != seen) Opacity = seen;
         bool fast = way == Way.Hop || way == Way.Fall || way == Way.Drag || happy > 0 || stay > 0;
-        bool some = way == Way.Walk || Body.Mood == Mood.Thinking || !Body.Still || (look - Body.Look).Length > 0.08 || perch != null && (perch.Value - at).Length > 1;
+        bool some = way == Way.Walk || Body.Mood == Mood.Thinking || !Body.Still || Opacity != seen || (look - Body.Look).Length > 0.08 || perch != null && (perch.Value - at).Length > 1;
         timer.Interval = TimeSpan.FromMilliseconds(fast ? 15 : Body.Mood == Mood.Asleep ? 120 : some ? 33 : 90);
     }
+    double Beside(int side) { Rect f = view.Field; return side > 0 ? f.Right + 60 * dpi : f.Left - 60 * dpi; }
     public bool Covered;        // paused: hands over the eyes
     Point placed;
     void Place() { placed = at; Native.Move(this, at.X - PetBody.Size / 2 * dpi, at.Y - PetBody.GroundY * dpi); }
@@ -2067,6 +2194,7 @@ class View
     public string App = "", Text = "", Tone = "neutral", Problem;
     public string Away = "";                 // why it is looking away
     public Rect Field = Rect.Empty;          // physical pixels
+    public List<Rect> Lines;                 // where the text is, so the pet can keep off it; null when the app won't say
     public List<Issue> Issues = new List<Issue>();
     public bool Checking, Clean;
 }
@@ -2156,6 +2284,7 @@ class Reader : IDisposable
         ClaudeError err = engine.Error; v.Problem = err == null ? null : err.Message;
         System.Text.StringBuilder sb = new System.Text.StringBuilder();
         sb.Append(v.Sight).Append(v.App).Append(v.Away).Append(v.Field).Append(v.Tone).Append(v.Checking).Append(v.Clean).Append(v.Problem).Append(v.Text.Length).Append('|').Append(v.Text.GetHashCode());
+        if (v.Lines != null) sb.Append(v.Lines.Count).Append(v.Lines.LastOrDefault()).Append(v.Lines.FirstOrDefault());
         foreach (Issue i in v.Issues) { sb.Append(i.Off).Append(i.Key); foreach (Rect r in i.Rects) sb.Append(r); }
         string sig = sb.ToString();
         if (sig == lastSig) return;
@@ -2192,13 +2321,38 @@ class Reader : IDisposable
         List<Issue> next = Collect(paras, quiet, ref tone);
         if (stale || !Same(next, shown)) { Locate(next); stale = false; }
         tagRECT r = el.CurrentBoundingRectangle;
-        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Field = Box(r) };
+        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Field = Box(r) }; v.Lines = Lines(v.Field);
         foreach (Issue i in shown) { Measure(i, v.Field); v.Issues.Add(i); }
         v.Checking = fresh.Count > 0 && (engine.Busy || quiet <= 650);
         v.Clean = paras.Count > 0 && fresh.Count == 0 && shown.Count == 0;
         // Issues are shared with the UI thread, so publish copies.
         v.Issues = v.Issues.Select(delegate(Issue i) { Issue c = i.At(i.Off); c.Rects = i.Rects; return c; }).ToList();
         Emit(v);
+    }
+
+    List<Rect> lines; string linesOf; Rect linesIn; DateTime linesAt;
+    List<Rect> Lines(Rect field)
+    {
+        if (text.Trim().Length == 0) return new List<Rect>();
+        if (tp == null) return null;
+        if (text == linesOf && field == linesIn && (DateTime.UtcNow - linesAt).TotalMilliseconds < 700) return lines;
+        linesOf = text; linesIn = field; linesAt = DateTime.UtcNow; lines = null;
+        List<Rect> l = new List<Rect>();
+        try
+        {
+            IUIAutomationTextRangeArray a = tp.GetVisibleRanges();
+            for (int i = 0; a != null && i < a.Length && l.Count < 300; i++)
+            {
+                double[] q = a.GetElement(i).GetBoundingRectangles();
+                for (int k = 0; q != null && k + 3 < q.Length; k += 4)
+                {
+                    if (q[k + 2] < 1 || q[k + 3] < 1) continue;
+                    Rect b = new Rect(q[k], q[k + 1], q[k + 2], q[k + 3]); b.Intersect(field); if (!b.IsEmpty) l.Add(b);
+                }
+            }
+        }
+        catch (Exception) { return null; }
+        return lines = l.Count > 0 ? l : null;
     }
 
     static Rect Box(tagRECT r) { return r.right > r.left && r.bottom > r.top ? new Rect(r.left, r.top, r.right - r.left, r.bottom - r.top) : Rect.Empty; }
@@ -2704,6 +2858,63 @@ static class Clip
         return got;
     }
 }
+#=#FILE src\Room.cs
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+
+/// <summary>Where a pet can sit without covering what is being written. Pure geometry in screen pixels; d is the monitor's scale.</summary>
+static class Room
+{
+    public const double Small = 0.62;       // how big a pet is while it sits by a text box
+
+    public static Rect Body(Point feet, double scale, double d) { double s = scale * d; return new Rect(feet.X - 46 * s, feet.Y - 104 * s, 92 * s, 104 * s); }
+
+    /// <summary>What must stay visible. lines: a box per line of text, or null when the app won't say, and then it could be anywhere in the field.</summary>
+    public static List<Rect> Taken(Rect field, List<Rect> lines, double d)
+    {
+        if (field.IsEmpty) return new List<Rect>();
+        if (lines == null) { Rect q = field; if (q.Width > 12 * d && q.Height > 12 * d) q.Inflate(-5 * d, -5 * d); return new List<Rect> { q }; }
+        return lines.Select(delegate(Rect l) { return new Rect(l.X - 4 * d, l.Y, l.Width + 40 * d, l.Height); }).ToList();      // the next words go to the right
+    }
+    public static bool Hits(List<Rect> taken, Rect body) { return taken != null && taken.Any(delegate(Rect r) { return r.IntersectsWith(body); }); }
+
+    static bool Tall(Rect f, double d) { return f.Height > 170 * d; }
+    /// <summary>Best place first. A tall box has room inside its corner; next to the box covers the least of anything else.</summary>
+    public static List<Point> Spots(Rect f, Rect work, double d)
+    {
+        double floor = Math.Min(f.Bottom, work.Bottom); List<Point> l = new List<Point>();
+        if (Tall(f, d)) l.Add(new Point(f.Right - 58 * d, f.Bottom - 12 * d));
+        l.Add(new Point(f.Right + 36 * d, floor)); l.Add(new Point(f.Left - 36 * d, floor)); l.Add(new Point(f.Right - 44 * d, f.Top + 3 * d)); l.Add(new Point(f.Right - 44 * d, f.Bottom + 68 * d));
+        return l;
+    }
+    /// <summary>Stays with spot "now" while it is free, else the next free one, else -1.</summary>
+    public static int Pick(List<Point> spots, List<Rect> taken, Rect work, double d, int now)
+    {
+        for (int i = 0; i < spots.Count; i++)
+        {
+            int k = (Math.Max(0, now) + i) % spots.Count; Rect b = Body(spots[k], Small, d);
+            if (b.Left >= work.Left && b.Right <= work.Right && b.Top >= work.Top && b.Bottom <= work.Bottom + 1 && !Hits(taken, b)) return k;
+        }
+        return -1;
+    }
+    /// <summary>With nowhere free: the corner of a tall box, the top edge of a short one. The pet turns see-through there.</summary>
+    public static int Last(Rect f, double d) { return Tall(f, d) ? 0 : 2; }
+
+    public static bool SelfTest()
+    {
+        Rect work = new Rect(0, 0, 1920, 1040), box = new Rect(400, 300, 800, 400), wide = new Rect(0, 100, 1920, 940), chat = new Rect(500, 900, 700, 40);
+        Func<Rect, List<Rect>, int, int> pick = delegate(Rect f, List<Rect> l, int now) { return Pick(Spots(f, work, 1), Taken(f, l, 1), work, 1, now); };
+        List<Rect> none = new List<Rect>(), top = new List<Rect> { new Rect(410, 310, 700, 25) }, low = new List<Rect> { new Rect(410, 310, 780, 25), new Rect(410, 640, 700, 25) }, near = new List<Rect> { new Rect(410, 640, 680, 25) }, left = new List<Rect> { new Rect(410, 640, 200, 25) };
+        List<Rect> full = Enumerable.Range(0, 37).Select(delegate(int i) { return new Rect(5, 102 + i * 25, 1900, 25); }).ToList();
+        return pick(box, none, 0) == 0 && pick(box, top, 0) == 0 && pick(box, left, 0) == 0      // the corner is free
+            && pick(box, low, 0) == 1 && pick(box, near, 0) == 1                                    // text reached it, or is about to
+            && pick(box, left, 1) == 1                                                              // no hopping back and forth
+            && pick(box, null, 0) == 1 && pick(chat, none, 0) == 0 && Spots(chat, work, 1)[0].X > chat.Right
+            && pick(wide, full, 0) != 0 && pick(new Rect(0, 0, 1920, 1040), full, 0) == -1;       // nowhere left
+    }
+}
 #=#FILE src\Ui.cs
 using System;
 using System.Collections.Generic;
@@ -3039,7 +3250,7 @@ class PetPicker : Slip
 {
     readonly List<PetBody> pets = new List<PetBody>(); readonly List<Button> cards = new List<Button>();
     readonly DispatcherTimer play = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) }; readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew(); double last;
-    public event Action<string> Chosen;
+    public event Action<string> Chosen; public event Action GuideWanted;
     public PetPicker() : base(true)
     {
         Title = "Choose a pet"; Paper.Padding = new Thickness(16, 14, 16, 16); Paper.Width = 372;
@@ -3057,7 +3268,7 @@ class PetPicker : Slip
             Button k = Look.Btn(c, "Quiet", delegate { Hide(); if (Chosen != null) Chosen(key); }); k.Margin = new Thickness(4); k.Padding = new Thickness(8, 8, 8, 12); AutomationProperties.SetName(k, b[1] + ". " + b[2]);
             k.MouseEnter += delegate { body.Bump(5); body.Splash(5); }; cards.Add(k); g.Children.Add(k);
         }
-        s.Children.Add(g); Paper.Child = s;
+        s.Children.Add(g); Button learn = Look.Btn("What makes them angry, shy or sleepy?", "Row", delegate { if (GuideWanted != null) GuideWanted(); }); learn.HorizontalAlignment = HorizontalAlignment.Center; learn.Margin = new Thickness(0, 10, 0, -8); s.Children.Add(learn); Paper.Child = s;
         play.Tick += delegate
         {
             double now = clock.Elapsed.TotalSeconds, dt = Math.Min(0.05, now - last); last = now;

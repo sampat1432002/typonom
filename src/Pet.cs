@@ -27,6 +27,10 @@ partial class PetBody : FrameworkElement
     public double Mouth;                            // 0 closed .. 1 wide open
     public Vector Look;
     public bool Outline = true;
+    double sorry; string words = "";                // seconds left to apologise, and what it says
+    static readonly string[] Manners = { "Oops, sorry!", "Sorry, my bad!", "After you!", "Excuse me!" };
+    public bool Apologising { get { return sorry > 0; } }
+    public void Sorry() { words = Manners[rnd.Next(Manners.Length)]; sorry = 2.4; tipV += 5; Bump(3); }
 
     public PetBody() { Width = Height = Size; }
 
@@ -85,7 +89,7 @@ partial class PetBody : FrameworkElement
         }
         squash = Math.Max(-0.42, Math.Min(0.5, squash)); tip = Math.Max(-1.1, Math.Min(1.1, tip));
         nextBlink -= dt; if (nextBlink < 0) { blink = 0.15; nextBlink = 1.8 + rnd.NextDouble() * 4; }
-        blink = Math.Max(0, blink - dt); chew = Math.Max(0, chew - dt); Tick = Math.Max(0, Tick - dt);
+        blink = Math.Max(0, blink - dt); chew = Math.Max(0, chew - dt); if (sorry > 1.4 && sorry - dt <= 1.4) tipV -= 5; sorry = Math.Max(0, sorry - dt); Tick = Math.Max(0, Tick - dt);
         StepBreed(dt);
         flush += ((Tone == "angry" && Awake ? 1 : 0) - flush) * Math.Min(1, dt * 3);
 
@@ -108,7 +112,7 @@ partial class PetBody : FrameworkElement
         InvalidateVisual();
     }
     /// <summary>Nothing left to animate but breathing.</summary>
-    public bool Still { get { return bits.Count == 0 && blink <= 0 && chew <= 0 && Tick <= 0 && Math.Abs(squashV) < 0.3 && Math.Abs(tipV) < 0.3; } }
+    public bool Still { get { return bits.Count == 0 && sorry <= 0 && blink <= 0 && chew <= 0 && Tick <= 0 && Math.Abs(squashV) < 0.3 && Math.Abs(tipV) < 0.3; } }
     bool Awake { get { return Mood == Mood.Idle || Mood == Mood.Found || Mood == Mood.Happy; } }
 
     // ---- drawing ----
@@ -187,7 +191,7 @@ partial class PetBody : FrameworkElement
             dc.Pop(); mouthY *= sy; badgeY *= sy;
         }
         foreach (Bit b in bits) if (b.Kind != 0 && b.Kind != 7) Draw(dc, b);
-        Badge(dc);
+        Badge(dc); if (sorry > 0) Bubble(dc);
         dc.Pop(); dc.Pop();
     }
 
@@ -234,7 +238,7 @@ partial class PetBody : FrameworkElement
         bool closed = blink > 0 || chew > 0 && Mood == Mood.Eating;
         Vector lk = Look; if (lk.Length > 1) lk.Normalize();
 
-        if (Tone == "friendly" || Mood == Mood.Happy) foreach (int k in new[] { -1, 1 }) dc.DrawEllipse(Cheek, null, new Point(k * (ex + 10.5), 11), 6, 3.6);
+        if (Tone == "friendly" || Mood == Mood.Happy || sorry > 0) foreach (int k in new[] { -1, 1 }) dc.DrawEllipse(Cheek, null, new Point(k * (ex + 10.5), 11), 6, 3.6);
 
         foreach (int k in new[] { -1, 1 })
         {
@@ -264,7 +268,7 @@ partial class PetBody : FrameworkElement
             }
             Brush brow = style == 2 ? Cream : Night;
             if (Tone == "angry") dc.DrawLine(P(brow, 4), new Point(c.X - k * 9, -7), new Point(c.X + k * 9, -14));
-            else if (Tone == "worried" || Tone == "sad") dc.DrawLine(P(brow, 3), new Point(c.X - k * 7, -16), new Point(c.X + k * 8, -12));
+            else if (Tone == "worried" || Tone == "sad" || sorry > 0) dc.DrawLine(P(brow, 3), new Point(c.X - k * 7, -16), new Point(c.X + k * 8, -12));
             else if (Tone == "confident") dc.DrawLine(P(brow, 3.4), new Point(c.X - 8, k > 0 ? -17 : -11), new Point(c.X + 8, k > 0 ? -15 : -11));
         }
 
@@ -319,6 +323,15 @@ partial class PetBody : FrameworkElement
         dc.Pop(); dc.Pop();
     }
 
+    void Bubble(DrawingContext dc)
+    {
+        double z = Math.Min(1, (2.4 - sorry) * 7) / Scale;
+        FormattedText f = Text(words, Serif, 13, Night); double w = f.Width + 20, h = 25;
+        dc.PushOpacity(Math.Min(1, sorry * 3)); dc.PushTransform(new TranslateTransform(0, -106)); dc.PushTransform(new ScaleTransform(z, z));
+        Geometry b = Geometry.Combine(new RectangleGeometry(new Rect(-w / 2, -h - 7, w, h), 12, 12), Shape(true, -5, -9, 5, -9, 0, 0), GeometryCombineMode.Union, null);
+        dc.DrawGeometry(White, P(B(255, 0xC9D2F2), 1.4), b); dc.DrawText(f, new Point(-f.Width / 2, -h - 7 + (h - f.Height) / 2));
+        dc.Pop(); dc.Pop(); dc.Pop();
+    }
     void Badge(DrawingContext dc)
     {
         Point c = new Point(badgeX, badgeY);
@@ -389,6 +402,7 @@ class PetWindow : Window
     double last, dpi = 1;
     Point at, from, to; Vector v, lastV; double hopT, hopFor, hopArc, crouch;
     Point? perch; string restIn;
+    List<Rect> taken; int spot; string spotApp = ""; Rect spotFor; double manners;        // where the text is, which place by the box it has, and when it last apologised
     double stay, wander = 9, happy, petted;
     Point grab, pressAt; bool pressed; Point lastCursor;
     Action onLand;
@@ -448,15 +462,22 @@ class PetWindow : Window
         if (nv.Clean && !view.Clean && nv.Sight == Sight.Watching) { Body.Tick = 2.2; if (wasDirty) Cheer(); }
         view = nv;
         Body.Count = nv.Issues.Count; Body.Tone = nv.Sight == Sight.Watching ? nv.Tone : "neutral";
-        perch = null;
-        if (nv.Sight != Sight.Watching || nv.Field.IsEmpty || !Follow || restIn == nv.App) return;
-        double d = Native.Dpi(new Point(nv.Field.X + nv.Field.Width / 2, nv.Field.Y + nv.Field.Height / 2));
-        Rect f = nv.Field, w = Native.WorkArea(new Point(f.X + f.Width / 2, f.Y + f.Height / 2));
-        // A tall box has room inside its corner; on a short one Typonom sits on the top edge like a cat on a shelf.
-        Point p = f.Height > 170 * d ? new Point(f.Right - 58 * d, f.Bottom - 12 * d) : new Point(f.Right - 44 * d, f.Top + 3 * d);
-        if (f.Height <= 170 * d && p.Y - 70 * d < w.Top) p.Y = f.Bottom + 66 * d;
-        perch = new Point(Math.Max(w.Left + 40 * d, Math.Min(w.Right - 40 * d, p.X)), Math.Max(w.Top + 80 * d, Math.Min(w.Bottom, p.Y)));
+        perch = null; taken = null;
+        if (nv.Sight != Sight.Watching || nv.Field.IsEmpty) return;
+        Rect f = nv.Field; Point mid = new Point(f.X + f.Width / 2, f.Y + f.Height / 2); double d = Native.Dpi(mid); Rect w = Native.WorkArea(mid);
+        taken = Room.Taken(f, nv.Lines, d);
+        if (!Follow || restIn == nv.App) return;
+        bool other = spotApp != nv.App || Math.Abs(f.X - spotFor.X) + Math.Abs(f.Y - spotFor.Y) + Math.Abs(f.Width - spotFor.Width) > 60 * d;
+        if (other || nv.Text.Trim().Length == 0) spot = 0;
+        spotApp = nv.App; spotFor = f;
+        List<Point> spots = Room.Spots(f, w, d); int pick = Room.Pick(spots, taken, w, d, spot); bool full = pick < 0;
+        if (full) pick = Room.Last(f, d);
+        // It was sitting where the words are going: get out of the way, politely.
+        if (!other && !full && pick != spot && way == Way.Stand && (at - spots[Math.Min(spot, spots.Count - 1)]).Length < 20 * d) Sorry();
+        spot = pick; Point p = spots[pick];
+        perch = new Point(Math.Max(w.Left + 40 * d, Math.Min(w.Right - 32 * d, p.X)), Math.Max(w.Top + 68 * d, Math.Min(w.Bottom, p.Y)));
     }
+    void Sorry() { double now = clock.Elapsed.TotalSeconds; if (now < manners) return; manners = now + 30; Body.Sorry(); }
 
     /// <summary>Hop next to a word, eat it, and call back at the bite.</summary>
     public void Eat(Rect word, string letters, Action bite)
@@ -550,15 +571,25 @@ class PetWindow : Window
             }
             else if (at.Y < wa.Bottom - 2) { way = Way.Fall; v = new Vector(); }     // nothing to sit on any more
             else if (at.Y > wa.Bottom + 2) at.Y = wa.Bottom;
-            else if (!Calm && idleMs < 60000 && (wander -= dt) < 0)
+            else if (Room.Hits(taken, Room.Body(at, Body.Scale, dpi)))
+            {
+                // On the ground in front of the text: step to one side, if there is one.
+                foreach (double x in new[] { Beside(1), Beside(-1) })
+                {
+                    Point g = new Point(x, at.Y); Rect b = Room.Body(g, 1, dpi);
+                    if (b.Left < wa.Left || b.Right > wa.Right || Room.Hits(taken, b)) continue;
+                    Sorry(); Hop(g, null, false); break;
+                }
+            }
+            else if (!Calm && idleMs > 3000 && idleMs < 60000 && (wander -= dt) < 0)       // only strolls while the user pauses
             {
                 wander = 14 + rnd.NextDouble() * 22;
                 double x = Math.Max(wa.Left + 60 * dpi, Math.Min(wa.Right - 60 * dpi, at.X + (rnd.NextDouble() - 0.5) * 520 * dpi));
-                to = new Point(x, at.Y); way = Way.Walk;
+                to = new Point(x, at.Y); Rect path = Room.Body(at, 1, dpi); path.Union(Room.Body(to, 1, dpi)); if (!Room.Hits(taken, path)) way = Way.Walk;
             }
         }
         if (way != Way.Walk) Body.Walk = 0;
-        double want = perch != null || stay > 0 && Body.Scale < 0.8 ? 0.62 : 1;
+        double want = perch != null || stay > 0 && Body.Scale < 0.8 ? Room.Small : 1;
         Body.Scale += (want - Body.Scale) * Math.Min(1, dt * 9);
 
         if (way == Way.Drag) Body.Mood = Mood.Held;
@@ -580,10 +611,14 @@ class PetWindow : Window
         Body.Step(dt, acc);
         if (at != prev || placed != at) Place();
         // A pet is on screen all day, so it only gets the frames it needs: it costs about 3 ms each.
+        // Nowhere to go: turn see-through while the user types.
+        double seen = idleMs < 2500 && way != Way.Drag && way != Way.Hop && stay <= 0 && Room.Hits(taken, Room.Body(at, Body.Scale, dpi)) ? 0.18 : 1;
+        if (Math.Abs(seen - Opacity) > 0.01) Opacity += (seen - Opacity) * Math.Min(1, dt * 12); else if (Opacity != seen) Opacity = seen;
         bool fast = way == Way.Hop || way == Way.Fall || way == Way.Drag || happy > 0 || stay > 0;
-        bool some = way == Way.Walk || Body.Mood == Mood.Thinking || !Body.Still || (look - Body.Look).Length > 0.08 || perch != null && (perch.Value - at).Length > 1;
+        bool some = way == Way.Walk || Body.Mood == Mood.Thinking || !Body.Still || Opacity != seen || (look - Body.Look).Length > 0.08 || perch != null && (perch.Value - at).Length > 1;
         timer.Interval = TimeSpan.FromMilliseconds(fast ? 15 : Body.Mood == Mood.Asleep ? 120 : some ? 33 : 90);
     }
+    double Beside(int side) { Rect f = view.Field; return side > 0 ? f.Right + 60 * dpi : f.Left - 60 * dpi; }
     public bool Covered;        // paused: hands over the eyes
     Point placed;
     void Place() { placed = at; Native.Move(this, at.X - PetBody.Size / 2 * dpi, at.Y - PetBody.GroundY * dpi); }

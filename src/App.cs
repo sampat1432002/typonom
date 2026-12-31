@@ -91,7 +91,7 @@ class Settings
 class App : Application
 {
     Settings settings; Engine engine; Reader reader;
-    PetWindow pet; Underlines lines; IssueCard card; PanelWindow panel; Speech speech; PetPicker picker;
+    PetWindow pet; Underlines lines; IssueCard card; PanelWindow panel; Speech speech; PetPicker picker; PetGuide guide;
     Forms.NotifyIcon tray; HwndSource keys;
     View view = new View();
     string hot; DateTime hotSince, coldSince; string lastProblem; string lastApp = "";
@@ -153,7 +153,7 @@ class App : Application
 
         lines = new Underlines(); card = new IssueCard(); speech = new Speech(); panel = new PanelWindow(settings);
         pet = new PetWindow { Follow = settings.Follow, Covered = settings.Paused }; pet.Body.Breed = settings.Pet; pet.Show();
-        picker = new PetPicker(); picker.Chosen += delegate(string b) { settings.Pet = b; settings.Save(); pet.Become(b); };
+        guide = new PetGuide(); picker = new PetPicker(); picker.GuideWanted += Guide; picker.Chosen += delegate(string b) { settings.Pet = b; settings.Save(); pet.Become(b); };
         pet.Clicked += delegate { picker.Hide(); if (panel.IsVisible) panel.Shut(); else { card.Away(); if (!speech.Sticky) speech.Hide(); panel.Open(pet.Bounds); } };
         pet.MenuWanted += Menu;
         card.Fix += delegate(Issue i) { card.Away(); Eat(i, null); }; card.Dismiss += Dismiss;
@@ -289,7 +289,8 @@ class App : Application
 
     // ---- tray and menu ----
 
-    void Pets() { panel.Shut(); card.Away(); picker.Open(pet.Bounds, settings.Pet); }
+    void Guide() { panel.Shut(); card.Away(); picker.Hide(); guide.Open(pet.Bounds, settings.Pet); }
+    void Pets() { panel.Shut(); card.Away(); guide.Hide(); picker.Open(pet.Bounds, settings.Pet); }
     void TogglePause()
     {
         settings.Paused = !settings.Paused; settings.Save(); pet.Covered = settings.Paused; if (!settings.Paused) engine.Retry();
@@ -299,6 +300,7 @@ class App : Application
     {
         m.Clear();
         m.Add("Choose a pet\u2026", null, delegate { Pets(); });
+        m.Add("Pet guide\u2026", null, delegate { Guide(); });
         m.Add(settings.Paused ? "Resume watching" : "Pause watching", null, delegate { TogglePause(); });
         if (lastApp.Length > 0)
         {
@@ -357,7 +359,7 @@ static class Art
         foreach (Mood m in Enum.GetValues(typeof(Mood))) { Mood k = m; add(k.ToString(), delegate(PetBody b) { b.Mood = k; if (k == Mood.Found) b.Count = 3; settle(b); if (k == Mood.Eating) { b.Mouth = 1; b.Letters("becuase", -110, 70); } if (k == Mood.Idle) b.Tick = 2; }); }
         add("angry", delegate(PetBody b) { b.Tone = "angry"; settle(b); }); add("formal", delegate(PetBody b) { b.Tone = "formal"; settle(b); });
         add("flying up", delegate(PetBody b) { b.Air = 60; b.Vel = new Vector(900, -700); settle(b); }); add("flying left", delegate(PetBody b) { b.Air = 60; b.Vel = new Vector(-900, 300); settle(b); });
-        add("landing", delegate(PetBody b) { b.Bump(9); b.Splash(9); }); add("chewing", delegate(PetBody b) { b.Chew(); }); add("walking", delegate(PetBody b) { b.Walk = 1; });
+        add("landing", delegate(PetBody b) { b.Bump(9); b.Splash(9); }); add("chewing", delegate(PetBody b) { b.Chew(); }); add("walking", delegate(PetBody b) { b.Walk = 1; }); add("sorry", delegate(PetBody b) { b.Sorry(); b.Step(0.1, new Vector()); });
         int cols = poses.Count, cell = 130, rows = PetBody.Breeds.Length * 2; DrawingVisual v = new DrawingVisual();
         using (DrawingContext dc = v.RenderOpen())
             for (int r = 0; r < rows; r++) for (int i = 0; i < cols; i++)
@@ -382,10 +384,10 @@ static class Art
             IssueCard c = new IssueCard(); c.Present(one, off); IssueCard d = new IssueCard(); d.Present(three, off);
             Speech w = new Speech(); w.Welcome(off, delegate { }, delegate { }); Speech y = new Speech(); y.Say("Nothing to fix here.", off, 9);
             PanelWindow p = new PanelWindow(new Settings()) { Busy = delegate { }, GetScope = delegate(Action<Scope> f) { f(new Scope { Text = "x" }); } }; p.Open(off); p.Show(new View { Sight = Sight.Watching, Tone = "friendly", Issues = new List<Issue> { one, two, three } });
-            PetPicker k = new PetPicker(); k.Open(off, "cursor");
-            foreach (Window x in new Window[] { c, d, y, w, p, k })
+            PetPicker k = new PetPicker(); k.Open(off, "cursor"); PetGuide g = new PetGuide(); g.Open(off, "drop");
+            foreach (Window x in new Window[] { c, d, y, w, p, k, g })
             {
-                x.UpdateLayout(); if (x == k) for (int i = 0; i < 1; i++) { DispatcherFrame fr = new DispatcherFrame(); DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) }; t.Tick += delegate { t.Stop(); fr.Continue = false; }; t.Start(); Dispatcher.PushFrame(fr); }
+                x.UpdateLayout(); if (x == k || x == g) for (int i = 0; i < 1; i++) { DispatcherFrame fr = new DispatcherFrame(); DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1100) }; t.Tick += delegate { t.Stop(); fr.Continue = false; }; t.Start(); Dispatcher.PushFrame(fr); }
                 RenderTargetBitmap r = new RenderTargetBitmap((int)x.ActualWidth, (int)x.ActualHeight, 96, 96, PixelFormats.Pbgra32); r.Render((Visual)x.Content); shots.Add(r); x.Hide();
             }
         }
@@ -393,10 +395,10 @@ static class Art
         using (DrawingContext dc = v.RenderOpen())
             for (int t = 0; t < 2; t++)
             {
-                dc.DrawRectangle(t == 0 ? Brushes.WhiteSmoke : new SolidColorBrush(Color.FromRgb(38, 40, 48)), null, new Rect(0, t * 640, 1560, 640)); double y0 = t * 640 + 8, y1 = y0;
-                for (int i = 0; i < 3; i++) { BitmapSource b = shots[t * 6 + i]; dc.DrawImage(b, new Rect(4, y0, b.PixelWidth, b.PixelHeight)); y0 += b.PixelHeight; }
-                double x = 380; foreach (int i in new[] { 3, 4, 5 }) { BitmapSource b = shots[t * 6 + i]; dc.DrawImage(b, new Rect(x, y1, b.PixelWidth, b.PixelHeight)); x += b.PixelWidth + 4; }
+                dc.DrawRectangle(t == 0 ? Brushes.WhiteSmoke : new SolidColorBrush(Color.FromRgb(38, 40, 48)), null, new Rect(0, t * 640, 1930, 640)); double y0 = t * 640 + 8, y1 = y0;
+                for (int i = 0; i < 3; i++) { BitmapSource b = shots[t * 7 + i]; dc.DrawImage(b, new Rect(4, y0, b.PixelWidth, b.PixelHeight)); y0 += b.PixelHeight; }
+                double x = 380; foreach (int i in new[] { 3, 4, 5, 6 }) { BitmapSource b = shots[t * 7 + i]; dc.DrawImage(b, new Rect(x, y1, b.PixelWidth, b.PixelHeight)); x += b.PixelWidth + 4; }
             }
-        RenderTargetBitmap o = new RenderTargetBitmap(1560, 1280, 96, 96, PixelFormats.Pbgra32); o.Render(v); File.WriteAllBytes(file, Png(o));
+        RenderTargetBitmap o = new RenderTargetBitmap(1930, 1280, 96, 96, PixelFormats.Pbgra32); o.Render(v); File.WriteAllBytes(file, Png(o));
     }
 }
