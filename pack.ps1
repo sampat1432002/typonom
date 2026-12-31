@@ -17,6 +17,7 @@ if ($env:BLOT_ARG -eq '/uninstall') {
     Say 'Blot is uninstalled. Your dictionary and settings are still in %APPDATA%\Blot.' Green; exit 0
 }
 
+$new = -not (Test-Path "$dir\Blot.exe")
 Say 'Building Blot on this PC...'
 $parts = [regex]::Split([IO.File]::ReadAllText($me), '(?m)^#=[#]FILE (.+?)\r?\n')
 for ($i = 1; $i -lt $parts.Count; $i += 2) {
@@ -26,7 +27,11 @@ for ($i = 1; $i -lt $parts.Count; $i += 2) {
 $log = & powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\build.ps1" 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) { Write-Host $log; throw 'The build failed. The messages above say why.' }
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $s.TargetPath = "$dir\Blot.exe"; $s.WorkingDirectory = $dir
-if (-not $quiet) { $s.Save() }
+if (-not $quiet) {
+    $s.Save()
+    # On for a new install only: an update keeps whatever was chosen in Blot's menu.
+    if ($new) { Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Blot -Value "`"$dir\Blot.exe`"" }
+}
 Say "Installed in $dir" Green
 
 if ($quiet) { Say "Claude found: $([bool](Get-Claude))"; exit 0 }

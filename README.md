@@ -6,7 +6,7 @@ A Windows desktop pet that eats your typos. It watches the text box you're typin
 
 ## Install
 
-Copy **[Blot-Setup.cmd](Blot-Setup.cmd)** to any Windows 10 or 11 PC and double-click it. That one file carries the source, builds it with the C# compiler already in Windows, and adds Blot to the Start menu. If Claude Code is missing it offers to install it, then has you sign in.
+Copy **[Blot-Setup.cmd](Blot-Setup.cmd)** to any Windows 10 or 11 PC and double-click it. That one file carries the source, builds it with the C# compiler already in Windows, adds Blot to the Start menu and Windows search, and starts it when you sign in. Turn that off with **Start with Windows** in the pet's right-click menu. If Claude Code is missing it offers to install it, then has you sign in.
 
 Run the same file again to update. `Blot-Setup.cmd /uninstall` removes it.
 
