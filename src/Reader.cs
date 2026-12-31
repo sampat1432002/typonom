@@ -1,0 +1,651 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows;
+using System.Windows.Threading;
+using UIA;
+
+enum Sight { Nothing, Watching, LookingAway }
+
+/// <summary>What Blot sees right now. Immutable once published to the UI thread.</summary>
+class View
+{
+    public Sight Sight = Sight.Nothing;
+    public string App = "", Text = "", Tone = "neutral", Problem;
+    public string Away = "";                 // why it is looking away
+    public Rect Field = Rect.Empty;          // physical pixels
+    public List<Issue> Issues = new List<Issue>();
+    public bool Checking, Clean;
+}
+
+class Scope { public string Text = ""; public bool IsSelection; public int Start; public string Problem; }
+
+/// <summary>
+/// Reads the focused text box through UI Automation, the interface screen readers use. No keyboard hook.
+/// Owns every UIA object; they live and die on this one thread.
+/// </summary>
+class Reader : IDisposable
+{
+    const int MaxText = 12000;
+    const int PtText = 10014, PtValue = 10002, PropPassword = 30019, AttrReadOnly = 40015;
+    const int CtDocument = 50030;
+    static readonly Regex Secret = new Regex(@"passw|passcode|pass ?phrase|\bpin\b|cvv|cvc|card.?num|security.?code|\bssn\b|social.?security|one.?time|\botp\b|secret|token|api.?key|\biban\b|account.?num|routing.?num|seed.?(phrase|word)|(recovery|backup).?(phrase|word|code|key)|mnemonic|private.?key", RegexOptions.IgnoreCase);
+    static readonly HashSet<string> Never = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        // terminals and remote sessions
+        "WindowsTerminal", "cmd", "powershell", "pwsh", "conhost", "OpenConsole", "mintty", "putty", "alacritty", "wezterm-gui", "mstsc", "LogonUI", "CredentialUIBroker", "consent",
+        // password managers
+        "1Password", "KeePass", "KeePassXC", "Bitwarden", "LastPass", "Dashlane", "ProtonPass", "NordPass", "Enpass", "keeperpasswordmanager" };
+    static readonly HashSet<string> Code = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "Code", "Cursor", "Windsurf", "devenv", "idea64", "pycharm64", "webstorm64", "rider64", "clion64", "goland64", "phpstorm64", "studio64", "sublime_text", "notepad++", "Zed", "regedit", "SearchHost", "StartMenuExperienceHost", "explorer" };
+    // Test runs set this so Blot only ever looks at the test windows.
+    static readonly string Only = Environment.GetEnvironmentVariable("BLOT_ONLY") ?? "";
+    static bool OutOfBounds(IntPtr h) { return Only.Length > 0 && !Native.TitleOf(h).Contains(Only); }
+    static readonly uint Own = (uint)Process.GetCurrentProcess().Id;
+
+    readonly Engine engine; readonly Settings settings; readonly Dispatcher ui; readonly Action<View> publish;
+    readonly BlockingCollection<Action> jobs = new BlockingCollection<Action>();
+    readonly HashSet<string> dismissed = new HashSet<string>();
+    volatile bool quit;
+
+    IUIAutomation uia;
+    IUIAutomationElement el, judged;             // judged: last element we decided about, watched or not
+    IUIAutomationTextPattern tp; IUIAutomationValuePattern vp;
+    IUIAutomationTextRange doc;
+    IntPtr hwnd, classic; string app = "";       // classic: handle of an old-style Windows edit box, which only speaks messages
+    string text = ""; int docStart;
+    DateTime changed = DateTime.MinValue;
+    List<Issue> shown = new List<Issue>();
+    Dictionary<Issue, IUIAutomationTextRange> ranges = new Dictionary<Issue, IUIAutomationTextRange>();
+    string lastSig = "", away = "";
+    bool stale = true;
+
+    public Reader(Engine e, Settings s, Action<View> publishOnUi)
+    {
+        engine = e; settings = s; publish = publishOnUi; ui = Dispatcher.CurrentDispatcher;
+        Thread t = new Thread(Loop) { IsBackground = true, Name = "reader" };
+        t.SetApartmentState(ApartmentState.MTA); t.Start();
+    }
+    public void Dispose() { quit = true; }
+    /// <summary>Publish the next view even if nothing changed.</summary>
+    public void Refresh() { jobs.Add(delegate { lastSig = ""; }); }
+    void Post(Action a) { ui.BeginInvoke(a); }
+
+    void Loop()
+    {
+        uia = new CUIAutomation8();
+        try { IUIAutomation2 u2 = (IUIAutomation2)uia; u2.ConnectionTimeout = 1500; u2.TransactionTimeout = 1500; u2.AutoSetFocus = 0; } catch (Exception) { }
+        while (!quit)
+        {
+            Action job;
+            int wait = Native.IdleMs() > 3000 ? 400 : 110;
+            if (jobs.TryTake(out job, wait)) { try { job(); } catch (Exception e) { Log.Write(e); } stale = true; }
+            try { Tick(); }
+            catch (Exception e)
+            {
+                // Windows close and elements vanish mid-call all the time; that is not worth a log line.
+                if (!(e is System.Runtime.InteropServices.COMException) && !(e is InvalidOperationException) && !(e is TimeoutException) && !(e is UnauthorizedAccessException)) Log.Write(e);
+                Drop();
+            }
+        }
+    }
+
+    void Drop() { classic = IntPtr.Zero; el = null; judged = null; tp = null; vp = null; doc = null; text = ""; shown = new List<Issue>(); ranges.Clear(); away = ""; stale = true; Emit(new View()); }
+
+    void Emit(View v)
+    {
+        v.App = app; v.Away = away;
+        ClaudeError err = engine.Error; v.Problem = err == null ? null : err.Message;
+        System.Text.StringBuilder sb = new System.Text.StringBuilder();
+        sb.Append(v.Sight).Append(v.App).Append(v.Away).Append(v.Field).Append(v.Tone).Append(v.Checking).Append(v.Clean).Append(v.Problem).Append(v.Text.Length).Append('|').Append(v.Text.GetHashCode());
+        foreach (Issue i in v.Issues) { sb.Append(i.Off).Append(i.Key); foreach (Rect r in i.Rects) sb.Append(r); }
+        string sig = sb.ToString();
+        if (sig == lastSig) return;
+        lastSig = sig;
+        Post(delegate { publish(v); });
+    }
+
+    void Tick()
+    {
+        if (settings.Paused) { if (el != null || judged != null) Drop(); return; }
+        IntPtr fg = Native.GetForegroundWindow();
+        uint pid = Native.PidOf(fg);
+        if (pid == 0) return;
+        // While Blot's own panel has the keyboard, keep looking at the box the user came from.
+        if (pid != Own) Acquire(fg, pid);
+        else if (el != null && !Native.IsWindow(hwnd)) { Drop(); return; }
+        if (el == null) { Emit(new View { Sight = away.Length > 0 ? Sight.LookingAway : Sight.Nothing }); return; }
+
+        string now = Read();
+        if (now != text) { text = now; changed = DateTime.UtcNow; stale = true; }
+        double quiet = (DateTime.UtcNow - changed).TotalMilliseconds;
+
+        List<KeyValuePair<int, string>> paras = Ink.Paragraphs(text).Where(delegate(KeyValuePair<int, string> p) { return Ink.IsProse(p.Value); }).ToList();
+        List<string> fresh = paras.Where(delegate(KeyValuePair<int, string> p) { return engine.Lookup(p.Value) == null; }).Select(delegate(KeyValuePair<int, string> p) { return p.Value; }).Distinct().ToList();
+        if (fresh.Count > 0) engine.Warm();
+        if (fresh.Count > 0 && quiet > 650)
+        {
+            List<string> batch = new List<string>(); int size = 0;
+            foreach (string f in fresh) { if (batch.Count > 0 && size + f.Length > 5000) break; batch.Add(f); size += f.Length; }
+            engine.Check(batch.ToArray(), delegate { jobs.Add(delegate { }); });
+        }
+
+        string tone = "neutral";
+        List<Issue> next = Collect(paras, quiet, ref tone);
+        if (stale || !Same(next, shown)) { Locate(next); stale = false; }
+        tagRECT r = el.CurrentBoundingRectangle;
+        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Field = Box(r) };
+        foreach (Issue i in shown) { Measure(i, v.Field); v.Issues.Add(i); }
+        v.Checking = fresh.Count > 0 && (engine.Busy || quiet <= 650);
+        v.Clean = paras.Count > 0 && fresh.Count == 0 && shown.Count == 0;
+        // Issues are shared with the UI thread, so publish copies.
+        v.Issues = v.Issues.Select(delegate(Issue i) { Issue c = i.At(i.Off); c.Rects = i.Rects; return c; }).ToList();
+        Emit(v);
+    }
+
+    static Rect Box(tagRECT r) { return r.right > r.left && r.bottom > r.top ? new Rect(r.left, r.top, r.right - r.left, r.bottom - r.top) : Rect.Empty; }
+    static bool Same(List<Issue> a, List<Issue> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++) if (a[i].Off != b[i].Off || a[i].Key != b[i].Key) return false;
+        return true;
+    }
+
+    // ---- choosing what to look at -------------------------------------------------------------
+
+    void Acquire(IntPtr fg, uint pid)
+    {
+        string name;
+        try { using (Process p = Process.GetProcessById((int)pid)) name = p.ProcessName; } catch (ArgumentException) { return; }
+        if (OutOfBounds(fg)) { if (el != null || judged != null) Drop(); app = ""; return; }
+        bool shut = Shut(name, fg);
+        if (shut || Code.Contains(name) || settings.IsMuted(name))
+        {
+            if (el != null) Drop();
+            app = name; judged = null;
+            away = shut || settings.IsMuted(name) ? name : "";
+            return;
+        }
+        IUIAutomationElement f = uia.GetFocusedElement();
+        if (f == null) { if (el != null) Drop(); return; }
+        if (judged != null && uia.CompareElements(f, judged) != 0) return;   // same verdict as before, even if a password box gets un-masked
+        if (f.CurrentProcessId == (int)Own) return;
+        if (el != null) Drop();
+        judged = f; app = name; hwnd = fg; away = "";
+        if (IsSecret(f)) { away = "a private field"; return; }
+        IUIAutomationTextPattern t = f.GetCurrentPattern(PtText) as IUIAutomationTextPattern;
+        IUIAutomationValuePattern v = f.GetCurrentPattern(PtValue) as IUIAutomationValuePattern;
+        if (!Editable(f, t, v)) return;
+        IntPtr own = f.CurrentNativeWindowHandle;
+        classic = t == null && own != IntPtr.Zero && Regex.IsMatch(Native.ClassOf(own), @"(^|\.)edit(\.|$)", RegexOptions.IgnoreCase) ? own : IntPtr.Zero;
+        engine.Warm();
+        el = f; tp = t; vp = v; text = ""; changed = DateTime.UtcNow; stale = true;
+    }
+
+    /// <summary>Terminals and password managers. A console window belongs to whatever runs in it (ssh, wsl, python), so its class decides.</summary>
+    static bool Shut(string name, IntPtr h) { return Never.Contains(name) || Native.ClassOf(h) == "ConsoleWindowClass"; }
+
+    static bool IsSecret(IUIAutomationElement f)
+    {
+        if (f.CurrentIsPassword != 0) return true;
+        return Secret.IsMatch((f.CurrentName ?? "") + " \n " + (f.CurrentAutomationId ?? "") + " \n " + (f.CurrentHelpText ?? ""));
+    }
+
+    static bool Editable(IUIAutomationElement f, IUIAutomationTextPattern t, IUIAutomationValuePattern v)
+    {
+        if (f.CurrentIsEnabled == 0 || (f.CurrentClassName ?? "").StartsWith("Omnibox")) return false;
+        if (v != null && f.CurrentControlType != CtDocument) return v.CurrentIsReadOnly == 0;
+        if (v != null && v.CurrentIsReadOnly != 0) return false;
+        if (t == null) return false;
+        object ro = t.DocumentRange.GetAttributeValue(AttrReadOnly);
+        // Mixed or unsupported comes back as a COM object: only a clear "false" counts, unless the value pattern vouched for it.
+        return ro is bool ? !(bool)ro : v != null;
+    }
+
+    // ---- reading and locating -----------------------------------------------------------------
+
+    string Read()
+    {
+        if (tp == null) { docStart = 0; string s = vp.CurrentValue ?? ""; return s.Length > MaxText ? "" : s; }
+        doc = tp.DocumentRange;
+        string t = doc.GetText(MaxText + 1) ?? "";
+        docStart = 0;
+        if (t.Length <= MaxText) return t;
+        // Long document: work on the paragraphs on screen.
+        docStart = -1;
+        IUIAutomationTextRangeArray vis = tp.GetVisibleRanges();
+        if (vis == null || vis.Length == 0) return "";
+        doc = vis.GetElement(0).Clone();
+        doc.MoveEndpointByRange(TextPatternRangeEndpoint.TextPatternRangeEndpoint_End, vis.GetElement(vis.Length - 1), TextPatternRangeEndpoint.TextPatternRangeEndpoint_End);
+        IUIAutomationTextRange a = doc.Clone(); a.ExpandToEnclosingUnit(TextUnit.TextUnit_Paragraph);
+        doc.MoveEndpointByRange(TextPatternRangeEndpoint.TextPatternRangeEndpoint_Start, a, TextPatternRangeEndpoint.TextPatternRangeEndpoint_Start);
+        t = doc.GetText(MaxText + 1) ?? "";
+        return t.Length > MaxText ? t.Substring(0, MaxText) : t;
+    }
+
+    List<Issue> Collect(List<KeyValuePair<int, string>> paras, double quiet, ref string tone)
+    {
+        List<Issue> l = new List<Issue>();
+        foreach (KeyValuePair<int, string> p in paras)
+        {
+            Verdict v = engine.Lookup(p.Value);
+            if (v != null)
+            {
+                if (v.Tone.Length > 0 && v.Tone != "neutral") tone = v.Tone;
+                foreach (Issue i in v.Issues) l.Add(i.At(p.Key + i.Off));
+                continue;
+            }
+            // Not re-checked yet: keep earlier findings whose words and surroundings are untouched, so underlines don't blink while typing.
+            foreach (Issue i in shown)
+            {
+                int at = Ink.Find(p.Value, i.Before, i.Q);
+                if (at < 0 || !p.Value.Substring(0, at).EndsWith(i.Before)) continue;
+                // "However" is still there after it became "However,": that one is done, not carried over.
+                int lead = i.F.IndexOf(i.Q, StringComparison.Ordinal);
+                if (lead >= 0 && at >= lead && string.CompareOrdinal(p.Value, at - lead, i.F, 0, i.F.Length) == 0) continue;
+                if (!l.Any(delegate(Issue x) { return x.Off < p.Key + at + i.Q.Length && p.Key + at < x.End; })) l.Add(i.At(p.Key + at));
+            }
+        }
+        // The word being typed right now is not a mistake yet.
+        string trimmed = text.TrimEnd('\r', '\n');
+        return l.Where(delegate(Issue i)
+        {
+            if (quiet < 1800 && i.End == trimmed.Length) return false;
+            return !dismissed.Contains(i.Key) && !settings.Knows(i.Q);
+        }).OrderBy(delegate(Issue i) { return i.Off; }).ToList();
+    }
+
+    void Locate(List<Issue> next)
+    {
+        ranges.Clear();
+        shown = next;
+        if (tp == null) return;
+        foreach (Issue i in shown.Take(60)) { IUIAutomationTextRange r = RangeAt(i.Off, i.Q); if (r != null) ranges[i] = r; }
+    }
+
+    void Measure(Issue i, Rect field)
+    {
+        i.Rects = new List<Rect>();
+        if (classic != IntPtr.Zero) { i.Rects = Native.EditRects(classic, i.Off, i.Q.Length, field); return; }
+        IUIAutomationTextRange r;
+        if (!ranges.TryGetValue(i, out r)) return;
+        double[] d = r.GetBoundingRectangles();
+        for (int k = 0; d != null && k + 3 < d.Length; k += 4)
+        {
+            if (d[k + 2] < 1 || d[k + 3] < 1) continue;
+            Rect box = new Rect(d[k], d[k + 1], d[k + 2], d[k + 3]);
+            // Scrolled out of the box: some apps still report where the word would be.
+            double mid = box.Y + box.Height * 0.6;
+            if (!field.IsEmpty && (mid < field.Top || mid > field.Bottom || box.Right < field.Left || box.X > field.Right)) continue;
+            if (!field.IsEmpty) box.Intersect(field);
+            if (!box.IsEmpty) i.Rects.Add(box);
+        }
+    }
+
+    const TextPatternRangeEndpoint S = TextPatternRangeEndpoint.TextPatternRangeEndpoint_Start, E = TextPatternRangeEndpoint.TextPatternRangeEndpoint_End;
+
+    /// <summary>The live range for text[off..off+q], or null unless the app agrees on both the words and the position.</summary>
+    IUIAutomationTextRange RangeAt(int off, string q)
+    {
+        IUIAutomationTextRange r = ByMoving(off, q) ?? BySearching(off, q);
+        return r;
+    }
+    bool Exactly(IUIAutomationTextRange r, int off, string q)
+    {
+        if (r == null || r.GetText(q.Length + 2) != q) return false;
+        IUIAutomationTextRange pre = doc.Clone();
+        pre.MoveEndpointByRange(E, r, S);
+        string head = pre.GetText(-1) ?? "";
+        return head.Length == off && text.StartsWith(head, StringComparison.Ordinal);
+    }
+    IUIAutomationTextRange ByMoving(int off, string q)
+    {
+        IUIAutomationTextRange r = doc.Clone();
+        r.MoveEndpointByRange(E, r, S);
+        // Apps count a \r\n pair as one step.
+        int steps = off - CountPairs(text, off);
+        if (steps > 0 && r.MoveEndpointByUnit(E, TextUnit.TextUnit_Character, steps) != steps) return null;
+        r.MoveEndpointByRange(S, r, E);
+        r.MoveEndpointByUnit(E, TextUnit.TextUnit_Character, q.Length - CountPairs(q, q.Length));
+        return Exactly(r, off, q) ? r : null;
+    }
+    IUIAutomationTextRange BySearching(int off, string q)
+    {
+        IUIAutomationTextRange rest = doc.Clone();
+        for (int at = text.IndexOf(q, StringComparison.Ordinal), n = 0; at >= 0 && at <= off && n < 40; at = text.IndexOf(q, at + q.Length, StringComparison.Ordinal), n++)
+        {
+            IUIAutomationTextRange hit;
+            try { hit = rest.FindText(q, 0, 0); } catch (Exception) { return null; }
+            if (hit == null) return null;
+            if (at == off) return Exactly(hit, off, q) ? hit : null;
+            rest.MoveEndpointByRange(S, hit, E);
+        }
+        return null;
+    }
+    static int CountPairs(string t, int upTo)
+    {
+        int n = 0;
+        for (int i = 1; i < upTo; i++) if (t[i] == '\n' && t[i - 1] == '\r') n++;
+        return n;
+    }
+
+    // ---- changing the text --------------------------------------------------------------------
+
+    static string Norm(string s) { return (s ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Replace('\v', '\n').Replace('\u00A0', ' '); }
+
+    string Selected()
+    {
+        try
+        {
+            if (classic != IntPtr.Zero)
+            {
+                int from, to;
+                return Native.EditSelection(classic, out from, out to) && to <= text.Length ? text.Substring(from, to - from) : "";
+            }
+            if (tp == null) return "";
+            IUIAutomationTextRangeArray a = tp.GetSelection();
+            return a == null || a.Length == 0 ? "" : a.GetElement(0).GetText(MaxText + 1) ?? "";
+        }
+        catch (Exception) { return ""; }
+    }
+
+    /// <summary>Offset of the caret in the text, or -1 when the app won't say.</summary>
+    int Caret()
+    {
+        try
+        {
+            if (classic != IntPtr.Zero) { int from, to; return Native.EditSelection(classic, out from, out to) ? to : -1; }
+            IUIAutomationTextRangeArray a = tp.GetSelection();
+            if (a == null || a.Length == 0) return -1;
+            IUIAutomationTextRange c = doc.Clone();
+            c.MoveEndpointByRange(E, a.GetElement(0), E);
+            string head = c.GetText(-1) ?? "";
+            return text.StartsWith(head, StringComparison.Ordinal) ? head.Length : -1;
+        }
+        catch (Exception) { return -1; }
+    }
+
+    /// <summary>Puts the caret back where the user left it, counting from the end when it was past the change.</summary>
+    void PutCaretBack(int caret, string before, int off, int len)
+    {
+        if (caret < 0) return;
+        try
+        {
+            text = Read();
+            if (!before.Substring(0, Math.Min(off, before.Length)).StartsWith(text.Substring(0, Math.Min(off, text.Length)), StringComparison.Ordinal)) return;
+            int to = caret >= off + len ? text.Length - (before.Length - caret) : Math.Min(caret, off);
+            if (to < 0 || to > text.Length) return;
+            if (classic != IntPtr.Zero) { Native.EditSelect(classic, to, to); return; }
+            IUIAutomationTextRange r;
+            if (to == text.Length && docStart == 0) { r = doc.Clone(); r.MoveEndpointByRange(S, r, E); } else r = RangeAt(to, "");
+            if (r != null) r.Select();
+        }
+        catch (Exception) { }
+    }
+
+    bool ComeForward()
+    {
+        if (Native.PidOf(Native.GetForegroundWindow()) == Own) { Native.SetForegroundWindow(hwnd); Thread.Sleep(60); }
+        if (Native.GetForegroundWindow() != hwnd) return false;
+        for (int i = 0; i < 10; i++)
+        {
+            IUIAutomationElement f = uia.GetFocusedElement();
+            if (f != null && uia.CompareElements(f, el) != 0) return true;
+            if (i == 0) el.SetFocus();
+            Thread.Sleep(40);
+        }
+        return false;
+    }
+
+    /// <summary>Box in front, no modifier held, and no typing for a moment: only then is it safe to edit under the user's hands.</summary>
+    bool Settle()
+    {
+        if (!Native.WaitModifiersUp() || !ComeForward()) return false;
+        string a = Read(); int same = 0;
+        for (int i = 0; i < 75; i++)
+        {
+            Thread.Sleep(40);
+            string b = Read();
+            same = b == a ? same + 1 : 0; a = b;
+            if (same >= 3) { text = b; return true; }
+        }
+        return false;
+    }
+
+    /// <summary>Selects exactly text[off..off+q] in the app, proves it is selected, then types over it. Call Settle first.</summary>
+    bool Swap(int off, string q, string f)
+    {
+        string before = text;
+        string want = Norm(before.Substring(0, off) + f + before.Substring(off + q.Length));
+        if (tp == null && classic == IntPtr.Zero)
+        {
+            // Only the whole value can be set here, so make sure nothing was typed since we read it.
+            if ((vp.CurrentValue ?? "") != before) return false;
+            vp.SetValue(before.Substring(0, off) + f + before.Substring(off + q.Length));
+            for (int i = 0; i < 10; i++) { Thread.Sleep(30); if (Norm(Read()) == want) { text = Read(); return true; } }
+            return false;
+        }
+        int caret = Caret();
+        if (classic != IntPtr.Zero) Native.EditSelect(classic, off, off + q.Length);
+        else
+        {
+            IUIAutomationTextRange r = off == 0 && q.Length == before.Length && docStart == 0 ? doc : RangeAt(off, q);
+            if (r == null) return false;
+            r.Select();
+        }
+        bool ok = false;
+        try
+        {
+            bool held = false;
+            for (int i = 0; i < 15 && !held; i++) { held = Norm(Selected()) == Norm(q); if (!held) Thread.Sleep(20); }
+            if (!held || Native.GetForegroundWindow() != hwnd) return false;
+
+            bool sent = f.Length > 60 || f.IndexOf('\n') >= 0 ? Clip.Paste(ui, f, delegate { return Norm(Read()) != Norm(before); }) : Native.TypeText(f);
+            for (int i = 0; sent && !ok && i < 40; i++)
+            {
+                Thread.Sleep(25);
+                string now = Norm(Read());
+                ok = now == want || (docStart < 0 && now != Norm(before)) || now.TrimEnd() == want.TrimEnd();
+            }
+            return ok;          // if it took only some of the text, never type a second time on a guess
+        }
+        finally { PutCaretBack(caret, before, off, q.Length); changed = DateTime.UtcNow; }
+    }
+
+    /// <summary>Where an issue is in the text as it stands now, or -1.</summary>
+    int Relocate(Issue i, out KeyValuePair<int, string> para)
+    {
+        List<KeyValuePair<int, string>> ps = Ink.Paragraphs(text);
+        foreach (KeyValuePair<int, string> p in ps.OrderBy(delegate(KeyValuePair<int, string> x) { return Math.Abs(x.Key - i.Off); }))
+        {
+            // Unmoved is the common case, and also settles repeats of the same words.
+            int rel = i.Off - p.Key;
+            if (rel >= 0 && rel + i.Q.Length <= p.Value.Length && p.Value.Substring(rel, i.Q.Length) == i.Q
+                && p.Value.Substring(0, rel).EndsWith(i.Before, StringComparison.Ordinal) && (i.Before.Length > 0 || rel == 0)
+                && !(char.IsLetterOrDigit(i.Q[i.Q.Length - 1]) && rel + i.Q.Length < p.Value.Length && char.IsLetterOrDigit(p.Value[rel + i.Q.Length]))) { para = p; return i.Off; }
+            int at = Ink.Find(p.Value, i.Before, i.Q);
+            if (at >= 0 && p.Value.Substring(0, at).EndsWith(i.Before)) { para = p; return p.Key + at; }
+        }
+        para = new KeyValuePair<int, string>(0, "");
+        return -1;
+    }
+
+    public void Fix(Issue issue, Action<bool> done)
+    {
+        jobs.Add(delegate
+        {
+            bool ok = false;
+            try
+            {
+                if (el != null && Settle())
+                {
+                    KeyValuePair<int, string> para;
+                    int off = Relocate(issue, out para);
+                    if (off >= 0)
+                    {
+                        Verdict v = engine.Lookup(para.Value);
+                        ok = Swap(off, issue.Q, issue.F);
+                        if (ok && v != null)
+                        {
+                            int rel = off - para.Key;
+                            string np = para.Value.Substring(0, rel) + issue.F + para.Value.Substring(rel + issue.Q.Length);
+                            engine.Remember(np, Ink.After(v, issue.At(rel), np));
+                        }
+                        stale = true;
+                        Tick();
+                    }
+                }
+            }
+            catch (Exception e) { Log.Write(e); }
+            Post(delegate { done(ok); });
+        });
+    }
+
+    public void Dismiss(Issue i, bool learn)
+    {
+        jobs.Add(delegate { if (learn) settings.Learn(i.Q); else dismissed.Add(i.Key); });
+    }
+
+    /// <summary>The selection if there is one, otherwise everything in the box.</summary>
+    public void GetScope(Action<Scope> done)
+    {
+        jobs.Add(delegate
+        {
+            Scope s = new Scope();
+            try
+            {
+                if (el == null) s.Problem = "Click into some text first.";
+                else
+                {
+                    text = Read();
+                    string sel = Selected();
+                    if (sel.Trim().Length > 0)
+                    {
+                        s.Text = sel; s.IsSelection = true;
+                        s.Start = Math.Max(0, Caret() - sel.Length);
+                        if (s.Start + sel.Length > text.Length || text.Substring(s.Start, sel.Length) != sel) s.Problem = "I lost track of that selection. Select it again.";
+                    }
+                    else if (docStart != 0) s.Problem = "This document is long. Select the part you want rewritten.";
+                    else s.Text = text;
+                    if (s.Problem == null && s.Text.Trim().Length < 3) s.Problem = "There's nothing to rewrite yet.";
+                    if (s.Text.Length > MaxText) s.Problem = "That's too long. Select a shorter part.";
+                }
+            }
+            catch (Exception e) { Log.Write(e); s.Problem = "I can't read that box right now."; }
+            Post(delegate { done(s); });
+        });
+    }
+
+    public void Replace(Scope s, string with, Action<bool> done)
+    {
+        jobs.Add(delegate
+        {
+            bool ok = false;
+            try
+            {
+                if (el != null && Settle())
+                {
+                    if (s.Start + s.Text.Length <= text.Length && text.Substring(s.Start, s.Text.Length) == s.Text)
+                    {
+                        // Leave trailing line ends where they are; rich editors add their own.
+                        string body = s.Text.TrimEnd('\r', '\n', '\v');
+                        ok = Swap(s.Start, body, with.TrimEnd('\r', '\n'));
+                    }
+                }
+            }
+            catch (Exception e) { Log.Write(e); }
+            Post(delegate { done(ok); });
+        });
+    }
+
+    /// <summary>For apps Blot can't read: copy the selection, hand it over, paste the answer back.</summary>
+    public void Grab(Action<string, IntPtr> done)
+    {
+        jobs.Add(delegate
+        {
+            string s = null; IntPtr h = Native.GetForegroundWindow();
+            string name = "";
+            try { using (Process p = Process.GetProcessById((int)Native.PidOf(h))) name = p.ProcessName; } catch (ArgumentException) { }
+            if (!OutOfBounds(h) && !Shut(name, h) && away != "a private field" && Native.WaitModifiersUp()) s = Clip.CopySelection(ui);
+            Post(delegate { done(s, h); });
+        });
+    }
+    public void PasteInto(IntPtr h, string was, string s, Action<bool> done)
+    {
+        jobs.Add(delegate
+        {
+            // The answer took seconds: paste only if the very same text is still selected.
+            bool ok = Native.GetForegroundWindow() == h && Native.WaitModifiersUp() && Clip.CopySelection(ui) == was
+                && Native.GetForegroundWindow() == h && Clip.Paste(ui, s, null);
+            Post(delegate { done(ok); });
+        });
+    }
+}
+
+/// <summary>Borrows the clipboard and puts back what was there. Called from the reader thread; clipboard work runs on the UI (STA) thread.</summary>
+static class Clip
+{
+    static DataObject Save()
+    {
+        DataObject keep = new DataObject();
+        try
+        {
+            IDataObject cur = Clipboard.GetDataObject();
+            if (cur != null) foreach (string f in cur.GetFormats(false))
+                    try { object o = cur.GetData(f, false); if (o != null) keep.SetData(f, o); } catch (Exception) { }
+        }
+        catch (Exception) { }
+        return keep;
+    }
+    static bool Put(DataObject d)
+    {
+        for (int i = 0; i < 5; i++) try { Clipboard.SetDataObject(d, true); return true; } catch (System.Runtime.InteropServices.COMException) { Thread.Sleep(30); }
+        return false;
+    }
+    static void Restore(DataObject keep)
+    {
+        if (keep.GetFormats().Length > 0) Put(keep); else try { Clipboard.Clear(); } catch (Exception) { }
+    }
+
+    /// <summary>landed says when the app has taken the paste. Restoring the clipboard sooner would paste the old contents instead.</summary>
+    public static bool Paste(Dispatcher ui, string s, Func<bool> landed)
+    {
+        DataObject keep = null; bool ok = false;
+        ui.Invoke((Action)delegate
+        {
+            keep = Save();
+            DataObject d = new DataObject();
+            d.SetText(s.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+            d.SetData("ExcludeClipboardContentFromMonitorProcessing", new System.IO.MemoryStream(new byte[4]));   // stay out of Win+V history
+            ok = Put(d);
+        });
+        if (ok) ok = Native.Chord(0x11, 0x56, false);
+        if (ok && landed == null) Thread.Sleep(1500);
+        else if (ok)
+        {
+            Thread.Sleep(150);
+            for (int i = 0; i < 50; i++) { try { if (landed()) break; } catch (Exception) { } Thread.Sleep(100); }
+            Thread.Sleep(100);
+        }
+        ui.Invoke((Action)delegate { Restore(keep); });
+        return ok;
+    }
+
+    public static string CopySelection(Dispatcher ui)
+    {
+        DataObject keep = null; string got = null;
+        ui.Invoke((Action)delegate { keep = Save(); try { Clipboard.Clear(); } catch (Exception) { } });
+        Native.Chord(0x11, 0x2D, true);         // Ctrl+Insert copies too, and can't interrupt anything the way Ctrl+C can
+        for (int i = 0; i < 12 && string.IsNullOrEmpty(got); i++)
+        {
+            Thread.Sleep(40);
+            ui.Invoke((Action)delegate { try { if (Clipboard.ContainsText()) got = Clipboard.GetText(); } catch (Exception) { } });
+        }
+        ui.Invoke((Action)delegate { Restore(keep); });
+        return got;
+    }
+}
+
