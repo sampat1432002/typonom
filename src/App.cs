@@ -16,7 +16,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Typonom")]
 [assembly: AssemblyDescription("A desktop pet that eats your typos")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 static class Log
@@ -359,7 +359,7 @@ static class Art
         foreach (Mood m in Enum.GetValues(typeof(Mood))) { Mood k = m; add(k.ToString(), delegate(PetBody b) { b.Mood = k; if (k == Mood.Found) b.Count = 3; settle(b); if (k == Mood.Eating) { b.Mouth = 1; b.Letters("becuase", -110, 70); } if (k == Mood.Idle) b.Tick = 2; }); }
         add("angry", delegate(PetBody b) { b.Tone = "angry"; settle(b); }); add("formal", delegate(PetBody b) { b.Tone = "formal"; settle(b); });
         add("flying up", delegate(PetBody b) { b.Air = 60; b.Vel = new Vector(900, -700); settle(b); }); add("flying left", delegate(PetBody b) { b.Air = 60; b.Vel = new Vector(-900, 300); settle(b); });
-        add("landing", delegate(PetBody b) { b.Bump(9); b.Splash(9); }); add("chewing", delegate(PetBody b) { b.Chew(); }); add("walking", delegate(PetBody b) { b.Walk = 1; }); add("sorry", delegate(PetBody b) { b.Sorry(); b.Step(0.1, new Vector()); });
+        foreach (string s in new[] { "angry", "sad" }) { string k = s; add("reading, " + k, delegate(PetBody b) { b.Mood = Mood.Thinking; b.Tone = k; settle(b); }); } add("walking", delegate(PetBody b) { b.Walk = 1; }); add("sorry", delegate(PetBody b) { b.Sorry(); b.Step(0.1, new Vector()); });
         int cols = poses.Count, cell = 130, rows = PetBody.Breeds.Length * 2; DrawingVisual v = new DrawingVisual();
         using (DrawingContext dc = v.RenderOpen())
             for (int r = 0; r < rows; r++) for (int i = 0; i < cols; i++)

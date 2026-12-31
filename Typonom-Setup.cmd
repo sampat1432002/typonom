@@ -140,7 +140,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Typonom")]
 [assembly: AssemblyDescription("A desktop pet that eats your typos")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 static class Log
@@ -483,7 +483,7 @@ static class Art
         foreach (Mood m in Enum.GetValues(typeof(Mood))) { Mood k = m; add(k.ToString(), delegate(PetBody b) { b.Mood = k; if (k == Mood.Found) b.Count = 3; settle(b); if (k == Mood.Eating) { b.Mouth = 1; b.Letters("becuase", -110, 70); } if (k == Mood.Idle) b.Tick = 2; }); }
         add("angry", delegate(PetBody b) { b.Tone = "angry"; settle(b); }); add("formal", delegate(PetBody b) { b.Tone = "formal"; settle(b); });
         add("flying up", delegate(PetBody b) { b.Air = 60; b.Vel = new Vector(900, -700); settle(b); }); add("flying left", delegate(PetBody b) { b.Air = 60; b.Vel = new Vector(-900, 300); settle(b); });
-        add("landing", delegate(PetBody b) { b.Bump(9); b.Splash(9); }); add("chewing", delegate(PetBody b) { b.Chew(); }); add("walking", delegate(PetBody b) { b.Walk = 1; }); add("sorry", delegate(PetBody b) { b.Sorry(); b.Step(0.1, new Vector()); });
+        foreach (string s in new[] { "angry", "sad" }) { string k = s; add("reading, " + k, delegate(PetBody b) { b.Mood = Mood.Thinking; b.Tone = k; settle(b); }); } add("walking", delegate(PetBody b) { b.Walk = 1; }); add("sorry", delegate(PetBody b) { b.Sorry(); b.Step(0.1, new Vector()); });
         int cols = poses.Count, cell = 130, rows = PetBody.Breeds.Length * 2; DrawingVisual v = new DrawingVisual();
         using (DrawingContext dc = v.RenderOpen())
             for (int r = 0; r < rows; r++) for (int i = 0; i < cols; i++)
@@ -715,6 +715,7 @@ static class Ink
         ok("reads chat boxes in editors, not code or terminals", Reader.IsChat("Message input", "messageInput_cKsPxg") && !Reader.IsChat("Chat.cs, Editor Group 1", "inputarea monaco-mouse-cursor-text") && !Reader.IsChat("Terminal 1, prompt", "xterm-helper-textarea") && !Reader.IsChat("Search", "input"));
 
         ok("the pet stays off the text", Room.SelfTest());
+        ok("petting calms it until there is more to be upset about", Comfort.SelfTest());
 
         string[] para = { "I buyed teh milk.", "All good here." };
         Verdict[] v = Parse("```json\n{\"tone\":\"friendly\",\"issues\":[{\"p\":0,\"b\":\"I\",\"q\":\"buyed\",\"f\":\"bought\",\"t\":\"grammar\",\"w\":\"x\"}," +
@@ -1077,6 +1078,10 @@ class PetGuide : Slip
         }),
         A("Proud", "Press Ctrl+Alt+B to fix everything in the box. It celebrates with stars.", delegate(PetBody b, double u, double was) { b.Mood = u < 2.4 ? Mood.Happy : Mood.Idle; if (At(0.2, u, was)) { b.Bump(-4.5); b.Stars(); b.Tick = 2.2; } }),
         A("Ticklish", "Rub the mouse back and forth over it. It loves you for it.", delegate(PetBody b, double u, double was) { b.Mood = u < 2.4 ? Mood.Happy : Mood.Idle; if (At(0.2, u, was) || At(1.1, u, was)) { b.Bump(-4); b.Hearts(); } }),
+        A("Comforted", "When it\u2019s angry, sad or worried, rub the mouse back and forth over it. It gives you hearts and calms down.", delegate(PetBody b, double u, double was)
+        {
+            b.Tone = u < 1.8 ? "angry" : "neutral"; b.Mood = u > 1.8 && u < 3.2 ? Mood.Happy : Mood.Idle; if (At(1.8, u, was)) { b.Bump(-4.5); b.Hearts(); }
+        }),
         A("Startled", "Pick it up with the mouse, then throw it. It bounces off the edges of the screen.", delegate(PetBody b, double u, double was) { b.Mood = u < 2.2 ? Mood.Held : Mood.Idle; if (At(2.2, u, was)) { b.Bump(9); b.Splash(9); } }),
         A("Shy", "Click into a password box. It covers its eyes and doesn\u2019t read a thing.", delegate(PetBody b, double u, double was) { b.Mood = Mood.EyesCovered; }),
         A("Sorry", "Keep typing until your words reach it. It hops aside and apologises.", delegate(PetBody b, double u, double was) { if (At(0.3, u, was)) { b.Bump(5); b.Sorry(); } }),
@@ -1323,6 +1328,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -1434,7 +1440,7 @@ partial class PetBody : FrameworkElement
     }
     /// <summary>Nothing left to animate but breathing.</summary>
     public bool Still { get { return bits.Count == 0 && sorry <= 0 && blink <= 0 && chew <= 0 && Tick <= 0 && Math.Abs(squashV) < 0.3 && Math.Abs(tipV) < 0.3; } }
-    bool Awake { get { return Mood == Mood.Idle || Mood == Mood.Found || Mood == Mood.Happy; } }
+    bool Awake { get { return Mood == Mood.Idle || Mood == Mood.Thinking || Mood == Mood.Found || Mood == Mood.Happy; } }
 
     // ---- drawing ----
 
@@ -1711,6 +1717,51 @@ partial class PetBody : FrameworkElement
     }
 }
 
+/// <summary>Petting cheers up an angry, sad or worried pet. It has made its peace with those paragraphs; only new ones, or a good bit added to them, upset it again.</summary>
+class Comfort
+{
+    readonly HashSet<string> known = new HashSet<string>(); string app; Rect field;
+    static bool Upset(View v) { return v.Sight == Sight.Watching && (v.Tone == "angry" || v.Tone == "sad" || v.Tone == "worried"); }
+    static bool Alike(string p, string q)
+    {
+        string[] a = p.Split(' '), b = q.Split(' ');
+        return p.Length <= q.Length + 20 && a.Count(delegate(string w) { return b.Contains(w); }) * 2 >= a.Length;
+    }
+    public void Pet(View v)
+    {
+        if (!Upset(v)) return;
+        if (known.Count > 200) known.Clear();
+        known.UnionWith(v.Felt); app = v.App; field = v.Field;
+        known.UnionWith(Ink.Paragraphs(v.Text).Select(delegate(KeyValuePair<int, string> p) { return p.Value; }));      // also what it hasn't finished reading
+    }
+    public string Feel(View v)
+    {
+        if (v.Sight != Sight.Watching) return "neutral";
+        if (v.Text.Trim().Length < 6 && v.App == app && v.Field.IntersectsWith(field)) known.Clear();        // that box was emptied, or typed over: a fresh start
+        // An edited paragraph replaces one it knew. One that sits beside those is new.
+        if (!Upset(v) || !v.Felt.All(delegate(string p) { return known.Any(delegate(string q) { return p == q || !v.Felt.Contains(q) && Alike(p, q); }); })) return v.Tone;
+        app = v.App; field = v.Field; return "neutral";
+    }
+    public static bool SelfTest()
+    {
+        const string cross = "This is unacceptable. I want my money back!";
+        Rect body = new Rect(0, 100, 500, 300), subject = new Rect(0, 50, 500, 30);
+        Func<string, Rect, string[], View> see = delegate(string tone, Rect f, string[] felt) { return new View { Sight = Sight.Watching, App = "mail", Tone = tone, Field = f, Felt = felt.ToList(), Text = string.Join("\n", felt) }; };
+        Func<string[], View> angry = delegate(string[] felt) { return see("angry", body, felt); };
+        Comfort c = new Comfort(); View first = angry(new[] { cross, "You never answer my emails." });
+        bool ok = c.Feel(first) == "angry"; c.Pet(first);
+        ok &= c.Feel(first) == "neutral" && c.Feel(angry(new[] { cross })) == "neutral";                                                    // the same words, or fewer
+        ok &= c.Feel(angry(new[] { "This is unacceptable. I want all my money back!" })) == "neutral";                                      // a small fix
+        ok &= c.Feel(see("neutral", subject, new string[0])) == "neutral" && c.Feel(new View()) == "neutral" && c.Feel(first) == "neutral"; // a look at another box or window
+        ok &= c.Feel(angry(new[] { cross, "Your staff were rude and useless." })) == "angry" && c.Feel(angry(new[] { cross + " Your staff were rude and useless." })) == "angry";      // more of it
+        ok &= c.Feel(angry(new[] { cross, "This is unacceptable." })) == "angry";                                                           // new, though it sounds the same
+        View late = angry(new[] { cross }); late.Text += " Your staff were rude and useless."; Comfort e = new Comfort(); e.Pet(late); ok &= e.Feel(angry(new[] { late.Text })) == "neutral";      // petted before it had read it all
+        View over = see("neutral", body, new string[0]); over.Text = "Y"; e.Feel(over); ok &= e.Feel(late) == "angry";                      // typed over
+        c.Feel(see("neutral", body, new string[0])); ok &= c.Feel(first) == "angry";                                                        // the box was emptied in between
+        View kind = see("friendly", body, new[] { "Thank you so much!" }); c.Pet(kind); return ok && c.Feel(kind) == "friendly";             // good moods survive petting
+    }
+}
+
 /// <summary>Moves the body around the desktop. All positions are physical pixels of the point under its feet.</summary>
 class PetWindow : Window
 {
@@ -1724,7 +1775,7 @@ class PetWindow : Window
     Point at, from, to; Vector v, lastV; double hopT, hopFor, hopArc, crouch;
     Point? perch; string restIn;
     List<Rect> taken; int spot; string spotApp = ""; Rect spotFor; double manners;        // where the text is, which place by the box it has, and when it last apologised
-    double stay, wander = 9, happy, petted;
+    double stay, wander = 9, happy, petted; readonly Comfort comfort = new Comfort();
     Point grab, pressAt; bool pressed; Point lastCursor;
     Action onLand;
     View view = new View();
@@ -1748,7 +1799,7 @@ class PetWindow : Window
         MouseMove += delegate(object s, MouseEventArgs e)
         {
             Point c = Native.Cursor();
-            if (!pressed) { petted += (c - lastCursor).Length / dpi; if (petted > 420) { petted = 0; Cheer(); Body.Hearts(); } }
+            if (!pressed) { petted += (c - lastCursor).Length / dpi; if (petted > 420) { petted = 0; comfort.Pet(view); Body.Tone = comfort.Feel(view); Cheer(); Body.Hearts(); } }
         };
         MouseLeave += delegate { petted = 0; };
         timer.Tick += delegate { Frame(); }; timer.Interval = TimeSpan.FromMilliseconds(16); timer.Start();
@@ -1782,7 +1833,7 @@ class PetWindow : Window
         if (nv.App != view.App) restIn = null;
         if (nv.Clean && !view.Clean && nv.Sight == Sight.Watching) { Body.Tick = 2.2; if (wasDirty) Cheer(); }
         view = nv;
-        Body.Count = nv.Issues.Count; Body.Tone = nv.Sight == Sight.Watching ? nv.Tone : "neutral";
+        Body.Count = nv.Issues.Count; Body.Tone = comfort.Feel(nv);
         perch = null; taken = null;
         if (nv.Sight != Sight.Watching || nv.Field.IsEmpty) return;
         Rect f = nv.Field; Point mid = new Point(f.X + f.Width / 2, f.Y + f.Height / 2); double d = Native.Dpi(mid); Rect w = Native.WorkArea(mid);
@@ -2196,6 +2247,7 @@ class View
     public Rect Field = Rect.Empty;          // physical pixels
     public List<Rect> Lines;                 // where the text is, so the pet can keep off it; null when the app won't say
     public List<Issue> Issues = new List<Issue>();
+    public List<string> Felt = new List<string>();      // the paragraphs that set the tone
     public bool Checking, Clean;
 }
 
@@ -2243,7 +2295,7 @@ class Reader : IDisposable
     DateTime changed = DateTime.MinValue;
     List<Issue> shown = new List<Issue>();
     Dictionary<Issue, IUIAutomationTextRange> ranges = new Dictionary<Issue, IUIAutomationTextRange>();
-    string lastSig = "", away = "";
+    string lastSig = "", away = "", mood = "neutral"; List<string> felt = new List<string>();       // the tone of the text as last read in full, and the paragraphs behind it
     bool stale = true;
 
     public Reader(Engine e, Settings s, Action<View> publishOnUi)
@@ -2263,9 +2315,10 @@ class Reader : IDisposable
         try { IUIAutomation2 u2 = (IUIAutomation2)uia; u2.ConnectionTimeout = 1500; u2.TransactionTimeout = 1500; u2.AutoSetFocus = 0; } catch (Exception) { }
         while (!quit)
         {
-            Action job;
-            int wait = Native.IdleMs() > 3000 ? 400 : 110;
-            if (jobs.TryTake(out job, wait)) { try { job(); } catch (Exception e) { Log.Write(e); } stale = true; }
+            Action job; bool got = jobs.TryTake(out job, 110);
+            // Look less often while nobody is typing, but notice the first key straight away.
+            for (int i = 0; i < 3 && !got && Native.IdleMs() > 3000; i++) got = jobs.TryTake(out job, 100);
+            if (got) { try { job(); } catch (Exception e) { Log.Write(e); } stale = true; }
             try { Tick(); }
             catch (Exception e)
             {
@@ -2276,14 +2329,14 @@ class Reader : IDisposable
         }
     }
 
-    void Drop() { classic = IntPtr.Zero; el = null; judged = null; tp = null; vp = null; doc = null; text = ""; shown = new List<Issue>(); ranges.Clear(); away = ""; stale = true; Emit(new View()); }
+    void Drop() { classic = IntPtr.Zero; el = null; judged = null; tp = null; vp = null; doc = null; text = ""; mood = "neutral"; felt = new List<string>(); shown = new List<Issue>(); ranges.Clear(); away = ""; stale = true; Emit(new View()); }
 
     void Emit(View v)
     {
         v.App = app; v.Away = away;
         ClaudeError err = engine.Error; v.Problem = err == null ? null : err.Message;
         System.Text.StringBuilder sb = new System.Text.StringBuilder();
-        sb.Append(v.Sight).Append(v.App).Append(v.Away).Append(v.Field).Append(v.Tone).Append(v.Checking).Append(v.Clean).Append(v.Problem).Append(v.Text.Length).Append('|').Append(v.Text.GetHashCode());
+        sb.Append(v.Sight).Append(v.App).Append(v.Away).Append(v.Field).Append(v.Tone).Append(v.Felt.Count).Append(v.Checking).Append(v.Clean).Append(v.Problem).Append(v.Text.Length).Append('|').Append(v.Text.GetHashCode());
         if (v.Lines != null) sb.Append(v.Lines.Count).Append(v.Lines.LastOrDefault()).Append(v.Lines.FirstOrDefault());
         foreach (Issue i in v.Issues) { sb.Append(i.Off).Append(i.Key); foreach (Rect r in i.Rects) sb.Append(r); }
         string sig = sb.ToString();
@@ -2319,11 +2372,14 @@ class Reader : IDisposable
 
         string tone = "neutral";
         List<Issue> next = Collect(paras, quiet, ref tone);
+        // An edited paragraph has no tone until it is read again. Until then the last one stands, so the pet keeps its mood while it reads.
+        if (fresh.Count > 0 && engine.Error == null) tone = mood;
+        else { mood = tone; felt = paras.Select(delegate(KeyValuePair<int, string> p) { return p.Value; }).Where(delegate(string p) { Verdict j = engine.Lookup(p); return j != null && j.Tone == mood; }).ToList(); }
         if (stale || !Same(next, shown)) { Locate(next); stale = false; }
         tagRECT r = el.CurrentBoundingRectangle;
-        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Field = Box(r) }; v.Lines = Lines(v.Field);
+        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Felt = felt, Field = Box(r) }; v.Lines = Lines(v.Field);
         foreach (Issue i in shown) { Measure(i, v.Field); v.Issues.Add(i); }
-        v.Checking = fresh.Count > 0 && (engine.Busy || quiet <= 650);
+        v.Checking = quiet <= 650 ? text.Trim().Length > 0 : fresh.Count > 0 && (engine.Busy || engine.Error == null);     // reads along from the first letter
         v.Clean = paras.Count > 0 && fresh.Count == 0 && shown.Count == 0;
         // Issues are shared with the UI thread, so publish copies.
         v.Issues = v.Issues.Select(delegate(Issue i) { Issue c = i.At(i.Off); c.Rects = i.Rects; return c; }).ToList();

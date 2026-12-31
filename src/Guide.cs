@@ -31,6 +31,10 @@ class PetGuide : Slip
         }),
         A("Proud", "Press Ctrl+Alt+B to fix everything in the box. It celebrates with stars.", delegate(PetBody b, double u, double was) { b.Mood = u < 2.4 ? Mood.Happy : Mood.Idle; if (At(0.2, u, was)) { b.Bump(-4.5); b.Stars(); b.Tick = 2.2; } }),
         A("Ticklish", "Rub the mouse back and forth over it. It loves you for it.", delegate(PetBody b, double u, double was) { b.Mood = u < 2.4 ? Mood.Happy : Mood.Idle; if (At(0.2, u, was) || At(1.1, u, was)) { b.Bump(-4); b.Hearts(); } }),
+        A("Comforted", "When it\u2019s angry, sad or worried, rub the mouse back and forth over it. It gives you hearts and calms down.", delegate(PetBody b, double u, double was)
+        {
+            b.Tone = u < 1.8 ? "angry" : "neutral"; b.Mood = u > 1.8 && u < 3.2 ? Mood.Happy : Mood.Idle; if (At(1.8, u, was)) { b.Bump(-4.5); b.Hearts(); }
+        }),
         A("Startled", "Pick it up with the mouse, then throw it. It bounces off the edges of the screen.", delegate(PetBody b, double u, double was) { b.Mood = u < 2.2 ? Mood.Held : Mood.Idle; if (At(2.2, u, was)) { b.Bump(9); b.Splash(9); } }),
         A("Shy", "Click into a password box. It covers its eyes and doesn\u2019t read a thing.", delegate(PetBody b, double u, double was) { b.Mood = Mood.EyesCovered; }),
         A("Sorry", "Keep typing until your words reach it. It hops aside and apologises.", delegate(PetBody b, double u, double was) { if (At(0.3, u, was)) { b.Bump(5); b.Sorry(); } }),

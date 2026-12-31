@@ -42,7 +42,7 @@ Your settings stay in `%APPDATA%\Typonom`. Delete that folder to remove them too
 - **Click the pet** for the full list and to rewrite: Improve, Shorten, Friendlier, More formal, or your own instruction.
 - **Right-click the pet** to choose another pet, pause, or stop watching an app.
 
-The pet mirrors the tone of what you write, stays off your text, and says sorry if you catch up with it. Right-click it and open **Pet guide** to see every mood and how to bring it out, including how to make it angry.
+The pet mirrors the tone of what you write, stays off your text, and says sorry if you catch up with it. Right-click it and open **Pet guide** to see every mood and how to bring it out, including how to make it angry. Rub the mouse over an upset pet to calm it down.
 
 | Pet | |
 | --- | --- |

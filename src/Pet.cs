@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -113,7 +114,7 @@ partial class PetBody : FrameworkElement
     }
     /// <summary>Nothing left to animate but breathing.</summary>
     public bool Still { get { return bits.Count == 0 && sorry <= 0 && blink <= 0 && chew <= 0 && Tick <= 0 && Math.Abs(squashV) < 0.3 && Math.Abs(tipV) < 0.3; } }
-    bool Awake { get { return Mood == Mood.Idle || Mood == Mood.Found || Mood == Mood.Happy; } }
+    bool Awake { get { return Mood == Mood.Idle || Mood == Mood.Thinking || Mood == Mood.Found || Mood == Mood.Happy; } }
 
     // ---- drawing ----
 
@@ -390,6 +391,51 @@ partial class PetBody : FrameworkElement
     }
 }
 
+/// <summary>Petting cheers up an angry, sad or worried pet. It has made its peace with those paragraphs; only new ones, or a good bit added to them, upset it again.</summary>
+class Comfort
+{
+    readonly HashSet<string> known = new HashSet<string>(); string app; Rect field;
+    static bool Upset(View v) { return v.Sight == Sight.Watching && (v.Tone == "angry" || v.Tone == "sad" || v.Tone == "worried"); }
+    static bool Alike(string p, string q)
+    {
+        string[] a = p.Split(' '), b = q.Split(' ');
+        return p.Length <= q.Length + 20 && a.Count(delegate(string w) { return b.Contains(w); }) * 2 >= a.Length;
+    }
+    public void Pet(View v)
+    {
+        if (!Upset(v)) return;
+        if (known.Count > 200) known.Clear();
+        known.UnionWith(v.Felt); app = v.App; field = v.Field;
+        known.UnionWith(Ink.Paragraphs(v.Text).Select(delegate(KeyValuePair<int, string> p) { return p.Value; }));      // also what it hasn't finished reading
+    }
+    public string Feel(View v)
+    {
+        if (v.Sight != Sight.Watching) return "neutral";
+        if (v.Text.Trim().Length < 6 && v.App == app && v.Field.IntersectsWith(field)) known.Clear();        // that box was emptied, or typed over: a fresh start
+        // An edited paragraph replaces one it knew. One that sits beside those is new.
+        if (!Upset(v) || !v.Felt.All(delegate(string p) { return known.Any(delegate(string q) { return p == q || !v.Felt.Contains(q) && Alike(p, q); }); })) return v.Tone;
+        app = v.App; field = v.Field; return "neutral";
+    }
+    public static bool SelfTest()
+    {
+        const string cross = "This is unacceptable. I want my money back!";
+        Rect body = new Rect(0, 100, 500, 300), subject = new Rect(0, 50, 500, 30);
+        Func<string, Rect, string[], View> see = delegate(string tone, Rect f, string[] felt) { return new View { Sight = Sight.Watching, App = "mail", Tone = tone, Field = f, Felt = felt.ToList(), Text = string.Join("\n", felt) }; };
+        Func<string[], View> angry = delegate(string[] felt) { return see("angry", body, felt); };
+        Comfort c = new Comfort(); View first = angry(new[] { cross, "You never answer my emails." });
+        bool ok = c.Feel(first) == "angry"; c.Pet(first);
+        ok &= c.Feel(first) == "neutral" && c.Feel(angry(new[] { cross })) == "neutral";                                                    // the same words, or fewer
+        ok &= c.Feel(angry(new[] { "This is unacceptable. I want all my money back!" })) == "neutral";                                      // a small fix
+        ok &= c.Feel(see("neutral", subject, new string[0])) == "neutral" && c.Feel(new View()) == "neutral" && c.Feel(first) == "neutral"; // a look at another box or window
+        ok &= c.Feel(angry(new[] { cross, "Your staff were rude and useless." })) == "angry" && c.Feel(angry(new[] { cross + " Your staff were rude and useless." })) == "angry";      // more of it
+        ok &= c.Feel(angry(new[] { cross, "This is unacceptable." })) == "angry";                                                           // new, though it sounds the same
+        View late = angry(new[] { cross }); late.Text += " Your staff were rude and useless."; Comfort e = new Comfort(); e.Pet(late); ok &= e.Feel(angry(new[] { late.Text })) == "neutral";      // petted before it had read it all
+        View over = see("neutral", body, new string[0]); over.Text = "Y"; e.Feel(over); ok &= e.Feel(late) == "angry";                      // typed over
+        c.Feel(see("neutral", body, new string[0])); ok &= c.Feel(first) == "angry";                                                        // the box was emptied in between
+        View kind = see("friendly", body, new[] { "Thank you so much!" }); c.Pet(kind); return ok && c.Feel(kind) == "friendly";             // good moods survive petting
+    }
+}
+
 /// <summary>Moves the body around the desktop. All positions are physical pixels of the point under its feet.</summary>
 class PetWindow : Window
 {
@@ -403,7 +449,7 @@ class PetWindow : Window
     Point at, from, to; Vector v, lastV; double hopT, hopFor, hopArc, crouch;
     Point? perch; string restIn;
     List<Rect> taken; int spot; string spotApp = ""; Rect spotFor; double manners;        // where the text is, which place by the box it has, and when it last apologised
-    double stay, wander = 9, happy, petted;
+    double stay, wander = 9, happy, petted; readonly Comfort comfort = new Comfort();
     Point grab, pressAt; bool pressed; Point lastCursor;
     Action onLand;
     View view = new View();
@@ -427,7 +473,7 @@ class PetWindow : Window
         MouseMove += delegate(object s, MouseEventArgs e)
         {
             Point c = Native.Cursor();
-            if (!pressed) { petted += (c - lastCursor).Length / dpi; if (petted > 420) { petted = 0; Cheer(); Body.Hearts(); } }
+            if (!pressed) { petted += (c - lastCursor).Length / dpi; if (petted > 420) { petted = 0; comfort.Pet(view); Body.Tone = comfort.Feel(view); Cheer(); Body.Hearts(); } }
         };
         MouseLeave += delegate { petted = 0; };
         timer.Tick += delegate { Frame(); }; timer.Interval = TimeSpan.FromMilliseconds(16); timer.Start();
@@ -461,7 +507,7 @@ class PetWindow : Window
         if (nv.App != view.App) restIn = null;
         if (nv.Clean && !view.Clean && nv.Sight == Sight.Watching) { Body.Tick = 2.2; if (wasDirty) Cheer(); }
         view = nv;
-        Body.Count = nv.Issues.Count; Body.Tone = nv.Sight == Sight.Watching ? nv.Tone : "neutral";
+        Body.Count = nv.Issues.Count; Body.Tone = comfort.Feel(nv);
         perch = null; taken = null;
         if (nv.Sight != Sight.Watching || nv.Field.IsEmpty) return;
         Rect f = nv.Field; Point mid = new Point(f.X + f.Width / 2, f.Y + f.Height / 2); double d = Native.Dpi(mid); Rect w = Native.WorkArea(mid);

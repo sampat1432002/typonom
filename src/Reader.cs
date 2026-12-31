@@ -20,6 +20,7 @@ class View
     public Rect Field = Rect.Empty;          // physical pixels
     public List<Rect> Lines;                 // where the text is, so the pet can keep off it; null when the app won't say
     public List<Issue> Issues = new List<Issue>();
+    public List<string> Felt = new List<string>();      // the paragraphs that set the tone
     public bool Checking, Clean;
 }
 
@@ -67,7 +68,7 @@ class Reader : IDisposable
     DateTime changed = DateTime.MinValue;
     List<Issue> shown = new List<Issue>();
     Dictionary<Issue, IUIAutomationTextRange> ranges = new Dictionary<Issue, IUIAutomationTextRange>();
-    string lastSig = "", away = "";
+    string lastSig = "", away = "", mood = "neutral"; List<string> felt = new List<string>();       // the tone of the text as last read in full, and the paragraphs behind it
     bool stale = true;
 
     public Reader(Engine e, Settings s, Action<View> publishOnUi)
@@ -87,9 +88,10 @@ class Reader : IDisposable
         try { IUIAutomation2 u2 = (IUIAutomation2)uia; u2.ConnectionTimeout = 1500; u2.TransactionTimeout = 1500; u2.AutoSetFocus = 0; } catch (Exception) { }
         while (!quit)
         {
-            Action job;
-            int wait = Native.IdleMs() > 3000 ? 400 : 110;
-            if (jobs.TryTake(out job, wait)) { try { job(); } catch (Exception e) { Log.Write(e); } stale = true; }
+            Action job; bool got = jobs.TryTake(out job, 110);
+            // Look less often while nobody is typing, but notice the first key straight away.
+            for (int i = 0; i < 3 && !got && Native.IdleMs() > 3000; i++) got = jobs.TryTake(out job, 100);
+            if (got) { try { job(); } catch (Exception e) { Log.Write(e); } stale = true; }
             try { Tick(); }
             catch (Exception e)
             {
@@ -100,14 +102,14 @@ class Reader : IDisposable
         }
     }
 
-    void Drop() { classic = IntPtr.Zero; el = null; judged = null; tp = null; vp = null; doc = null; text = ""; shown = new List<Issue>(); ranges.Clear(); away = ""; stale = true; Emit(new View()); }
+    void Drop() { classic = IntPtr.Zero; el = null; judged = null; tp = null; vp = null; doc = null; text = ""; mood = "neutral"; felt = new List<string>(); shown = new List<Issue>(); ranges.Clear(); away = ""; stale = true; Emit(new View()); }
 
     void Emit(View v)
     {
         v.App = app; v.Away = away;
         ClaudeError err = engine.Error; v.Problem = err == null ? null : err.Message;
         System.Text.StringBuilder sb = new System.Text.StringBuilder();
-        sb.Append(v.Sight).Append(v.App).Append(v.Away).Append(v.Field).Append(v.Tone).Append(v.Checking).Append(v.Clean).Append(v.Problem).Append(v.Text.Length).Append('|').Append(v.Text.GetHashCode());
+        sb.Append(v.Sight).Append(v.App).Append(v.Away).Append(v.Field).Append(v.Tone).Append(v.Felt.Count).Append(v.Checking).Append(v.Clean).Append(v.Problem).Append(v.Text.Length).Append('|').Append(v.Text.GetHashCode());
         if (v.Lines != null) sb.Append(v.Lines.Count).Append(v.Lines.LastOrDefault()).Append(v.Lines.FirstOrDefault());
         foreach (Issue i in v.Issues) { sb.Append(i.Off).Append(i.Key); foreach (Rect r in i.Rects) sb.Append(r); }
         string sig = sb.ToString();
@@ -143,11 +145,14 @@ class Reader : IDisposable
 
         string tone = "neutral";
         List<Issue> next = Collect(paras, quiet, ref tone);
+        // An edited paragraph has no tone until it is read again. Until then the last one stands, so the pet keeps its mood while it reads.
+        if (fresh.Count > 0 && engine.Error == null) tone = mood;
+        else { mood = tone; felt = paras.Select(delegate(KeyValuePair<int, string> p) { return p.Value; }).Where(delegate(string p) { Verdict j = engine.Lookup(p); return j != null && j.Tone == mood; }).ToList(); }
         if (stale || !Same(next, shown)) { Locate(next); stale = false; }
         tagRECT r = el.CurrentBoundingRectangle;
-        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Field = Box(r) }; v.Lines = Lines(v.Field);
+        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Felt = felt, Field = Box(r) }; v.Lines = Lines(v.Field);
         foreach (Issue i in shown) { Measure(i, v.Field); v.Issues.Add(i); }
-        v.Checking = fresh.Count > 0 && (engine.Busy || quiet <= 650);
+        v.Checking = quiet <= 650 ? text.Trim().Length > 0 : fresh.Count > 0 && (engine.Busy || engine.Error == null);     // reads along from the first letter
         v.Clean = paras.Count > 0 && fresh.Count == 0 && shown.Count == 0;
         // Issues are shared with the UI thread, so publish copies.
         v.Issues = v.Issues.Select(delegate(Issue i) { Issue c = i.At(i.Off); c.Rects = i.Rects; return c; }).ToList();
