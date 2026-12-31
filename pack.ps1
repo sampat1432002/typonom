@@ -24,7 +24,10 @@ for ($i = 1; $i -lt $parts.Count; $i += 2) {
     $f = Join-Path $dir $parts[$i].Trim(); New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null
     [IO.File]::WriteAllText($f, $parts[$i + 1], (New-Object Text.UTF8Encoding $true))
 }
-$log = & powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\build.ps1" 2>&1 | Out-String
+# With 'Stop', the first error line would end setup here, before the log is shown.
+$ErrorActionPreference = 'Continue'
+$log = & powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\build.ps1" 2>&1 | ForEach-Object { "$_" } | Out-String
+$ErrorActionPreference = 'Stop'
 if ($LASTEXITCODE -ne 0) { Write-Host $log; throw 'The build failed. The messages above say why.' }
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $s.TargetPath = "$dir\Typonom.exe"; $s.WorkingDirectory = $dir
 if (-not $quiet) {

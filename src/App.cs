@@ -16,7 +16,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Typonom")]
 [assembly: AssemblyDescription("A desktop pet that eats your typos")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 static class Log

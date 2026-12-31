@@ -32,7 +32,10 @@ for ($i = 1; $i -lt $parts.Count; $i += 2) {
     $f = Join-Path $dir $parts[$i].Trim(); New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null
     [IO.File]::WriteAllText($f, $parts[$i + 1], (New-Object Text.UTF8Encoding $true))
 }
-$log = & powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\build.ps1" 2>&1 | Out-String
+# With 'Stop', the first error line would end setup here, before the log is shown.
+$ErrorActionPreference = 'Continue'
+$log = & powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\build.ps1" 2>&1 | ForEach-Object { "$_" } | Out-String
+$ErrorActionPreference = 'Stop'
 if ($LASTEXITCODE -ne 0) { Write-Host $log; throw 'The build failed. The messages above say why.' }
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $s.TargetPath = "$dir\Typonom.exe"; $s.WorkingDirectory = $dir
 if (-not $quiet) {
@@ -108,7 +111,13 @@ $common = @('/nologo','/target:winexe','/platform:x64','/optimize+','/codepage:6
             "/win32manifest:$root\src\app.manifest","/out:$out") + $refs + (Get-ChildItem "$root\src\*.cs" | ForEach-Object FullName)
 
 function Invoke-Csc([string[]]$extra) {
-    & "$fw\csc.exe" @common @extra
+    # Windows can hold on to a file that was just written or run, for a virus scan say. Wait for it, but not for errors in the code.
+    for ($try = 1; $try -le 20; $try++) {
+        $said = & "$fw\csc.exe" @common @extra
+        if ($LASTEXITCODE -eq 0 -or -not ($said -match 'error (CS0016|CS1567):')) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    $said
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 }
 # Typonom draws its own icon, so the first build renders it and the second embeds it.
@@ -140,7 +149,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Typonom")]
 [assembly: AssemblyDescription("A desktop pet that eats your typos")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 static class Log

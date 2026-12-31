@@ -35,7 +35,13 @@ $common = @('/nologo','/target:winexe','/platform:x64','/optimize+','/codepage:6
             "/win32manifest:$root\src\app.manifest","/out:$out") + $refs + (Get-ChildItem "$root\src\*.cs" | ForEach-Object FullName)
 
 function Invoke-Csc([string[]]$extra) {
-    & "$fw\csc.exe" @common @extra
+    # Windows can hold on to a file that was just written or run, for a virus scan say. Wait for it, but not for errors in the code.
+    for ($try = 1; $try -le 20; $try++) {
+        $said = & "$fw\csc.exe" @common @extra
+        if ($LASTEXITCODE -eq 0 -or -not ($said -match 'error (CS0016|CS1567):')) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    $said
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 }
 # Typonom draws its own icon, so the first build renders it and the second embeds it.
