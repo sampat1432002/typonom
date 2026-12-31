@@ -146,6 +146,7 @@ class App : Application
 
     void Begin()
     {
+        System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;      // measured a third cheaper: small see-through windows get copied back from the GPU
         Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(Look.Styles)); Look.Load(Resources);
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += delegate { Dispatcher.BeginInvoke((Action)delegate { Look.Load(Resources); }); };
         settings = new Settings(); engine = new Engine(Settings.Dir);

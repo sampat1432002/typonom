@@ -248,6 +248,7 @@ class App : Application
 
     void Begin()
     {
+        System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;      // measured a third cheaper: small see-through windows get copied back from the GPU
         Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(Look.Styles)); Look.Load(Resources);
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += delegate { Dispatcher.BeginInvoke((Action)delegate { Look.Load(Resources); }); };
         settings = new Settings(); engine = new Engine(Settings.Dir);
@@ -1254,9 +1255,9 @@ partial class PetBody : FrameworkElement
 
     public void Step(double dt, Vector accel)
     {
-        dt = Math.Min(dt, 0.05); t += dt;
+        dt = Math.Min(dt, 0.13); t += dt;
         double rest = Mood == Mood.Asleep ? 0.24 + Math.Sin(t * 1.7) * 0.035 : Mood == Mood.Held ? -0.20 : Math.Sin(t * 2.6) * 0.022;
-        int sub = 4; double h = dt / sub;
+        int sub = (int)Math.Ceiling(dt / 0.012); double h = dt / sub;     // the ring springs blow up on longer steps
         for (int s = 0; s < sub; s++)
         {
             squashV += ((rest - squash) * 260 - squashV * 11) * h; squash += squashV * h;
@@ -1294,6 +1295,8 @@ partial class PetBody : FrameworkElement
         }
         InvalidateVisual();
     }
+    /// <summary>Nothing left to animate but breathing.</summary>
+    public bool Still { get { return bits.Count == 0 && blink <= 0 && chew <= 0 && Tick <= 0 && Math.Abs(squashV) < 0.3 && Math.Abs(tipV) < 0.3; } }
     bool Awake { get { return Mood == Mood.Idle || Mood == Mood.Found || Mood == Mood.Happy; } }
 
     // ---- drawing ----
@@ -1679,7 +1682,7 @@ class PetWindow : Window
 
     void Frame()
     {
-        double now = clock.Elapsed.TotalSeconds, dt = Math.Min(0.06, now - last); last = now;
+        double now = clock.Elapsed.TotalSeconds, dt = Math.Min(0.13, now - last); last = now;
         if (dt <= 0) return;
         Point cur = Native.Cursor(); Vector before = v;
         int idleMs = Native.IdleMs();
@@ -1764,8 +1767,10 @@ class PetWindow : Window
         Body.Vel = v / dpi;
         Body.Step(dt, acc);
         if (at != prev || placed != at) Place();
-        bool lively = way != Way.Stand || happy > 0 || stay > 0 || Body.Mood == Mood.Thinking || perch != null && (perch.Value - at).Length > 1;
-        timer.Interval = TimeSpan.FromMilliseconds(lively ? 15 : Body.Mood == Mood.Asleep ? 90 : 45);
+        // A pet is on screen all day, so it only gets the frames it needs: it costs about 3 ms each.
+        bool fast = way == Way.Hop || way == Way.Fall || way == Way.Drag || happy > 0 || stay > 0;
+        bool some = way == Way.Walk || Body.Mood == Mood.Thinking || !Body.Still || (look - Body.Look).Length > 0.08 || perch != null && (perch.Value - at).Length > 1;
+        timer.Interval = TimeSpan.FromMilliseconds(fast ? 15 : Body.Mood == Mood.Asleep ? 120 : some ? 33 : 90);
     }
     public bool Covered;        // paused: hands over the eyes
     Point placed;
