@@ -256,7 +256,7 @@ class App : Application
     void HotKey()
     {
         keys = new HwndSource(new HwndSourceParameters("Blot keys") { ParentWindow = new IntPtr(-3), WindowStyle = 0 });
-        keys.AddHook(delegate(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x312) { handled = true; Pressed(); } return IntPtr.Zero; });
+        keys.AddHook(delegate(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x312) { handled = true; Native.MaskAlt(); Pressed(); } return IntPtr.Zero; });
         if (!Native.RegisterHotKey(keys.Handle, 1, 1 | 2 | 0x4000, 0x42)) tray.Text = "Blot (Ctrl+Alt+B is taken by another app)";
     }
     void Pressed()

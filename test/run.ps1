@@ -1,5 +1,6 @@
 # Live checks in real apps, one after another (they need the keyboard focus, so they can't overlap).
 # Each waits for five quiet seconds first. Blot is locked to the test windows for the whole run.
+# It opens windows and types by itself for about two minutes: tell whoever is at the PC first.
 param([string[]]$Kinds = @('edit','rich','wpf','password','web','webrich','notepad'))
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"; $root = Split-Path $PSScriptRoot; $obj = "$root\obj"; $exe = "$obj\BlotLive.exe"
 & "$fw\csc.exe" /nologo /platform:x64 /target:winexe "/out:$exe" "/lib:$fw\WPF" /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll /r:WindowsFormsIntegration.dll /r:UIAutomationClient.dll /r:UIAutomationTypes.dll "/r:$fw\System.Xaml.dll" "/r:$fw\System.Web.Extensions.dll" "$PSScriptRoot\Live.cs"

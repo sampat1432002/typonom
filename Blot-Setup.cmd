@@ -358,7 +358,7 @@ class App : Application
     void HotKey()
     {
         keys = new HwndSource(new HwndSourceParameters("Blot keys") { ParentWindow = new IntPtr(-3), WindowStyle = 0 });
-        keys.AddHook(delegate(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x312) { handled = true; Pressed(); } return IntPtr.Zero; });
+        keys.AddHook(delegate(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x312) { handled = true; Native.MaskAlt(); Pressed(); } return IntPtr.Zero; });
         if (!Native.RegisterHotKey(keys.Handle, 1, 1 | 2 | 0x4000, 0x42)) tray.Text = "Blot (Ctrl+Alt+B is taken by another app)";
     }
     void Pressed()
@@ -1172,6 +1172,27 @@ static class Native
         uint e = extended ? 1u : 0u;
         return Send(new List<INPUT> { Key(mod, 0, 0), Key(vk, 0, e), Key(vk, 0, e | 2), Key(mod, 0, 2) });
     }
+    [StructLayout(LayoutKind.Sequential)] struct GUITHREADINFO { public int size, flags; public IntPtr active, focus, capture, menuOwner, moveSize, caret; public int l, t, r, b; }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO i);
+    static bool InMenu(IntPtr h)
+    {
+        uint pid; GUITHREADINFO i = new GUITHREADINFO(); i.size = Marshal.SizeOf(typeof(GUITHREADINFO));
+        return GetGUIThreadInfo(GetWindowThreadProcessId(h, out pid), ref i) && (i.flags & 0x1C) != 0;      // menu, system menu or popup menu
+    }
+    /// <summary>Alt let go on its own opens the window's menu, and the app never sees the B that Windows took for the hotkey. An unassigned key in between prevents that.</summary>
+    public static void MaskAlt() { Send(new List<INPUT> { Key(0xE8, 0, 0), Key(0xE8, 0, 2) }); }
+    /// <summary>If the menu opened anyway it would swallow everything typed next.</summary>
+    static bool CloseMenu()
+    {
+        IntPtr h = GetForegroundWindow();
+        for (int n = 0; n < 3; n++)
+        {
+            Thread.Sleep(30); if (!InMenu(h)) return true;
+            Send(new List<INPUT> { Key(0x1B, 0, 0), Key(0x1B, 0, 2) });
+        }
+        Thread.Sleep(30); return !InMenu(h);
+    }
+
     /// <summary>A held Ctrl/Alt would turn typed text into shortcuts, so wait for the hands to come off.</summary>
     public static bool WaitModifiersUp()
     {
@@ -1179,7 +1200,7 @@ static class Native
         {
             bool down = false;
             foreach (int vk in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) if ((GetAsyncKeyState(vk) & 0x8000) != 0) down = true;
-            if (!down) return true;
+            if (!down) return CloseMenu();
             Thread.Sleep(20);
         }
         return false;

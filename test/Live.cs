@@ -28,11 +28,21 @@ static class Live {
   static void Keys(params byte[] ks) { foreach (byte k in ks) keybd_event(k, 0, 0, IntPtr.Zero); Array.Reverse(ks); foreach (byte k in ks) keybd_event(k, 0, 2, IntPtr.Zero); }
   static void Raise() { uint p, me = GetCurrentThreadId(), fg = GetWindowThreadProcessId(GetForegroundWindow(), out p); AttachThreadInput(me, fg, true); BringWindowToTop(win); SetForegroundWindow(win); AttachThreadInput(me, fg, false); }
 
+  /// <summary>Claude's first answer can take a while, so wait until Blot has drawn something red below the title bar.</summary>
+  static bool Underlined() {
+    using (Bitmap b = new Bitmap(Area.Width, Area.Height)) {
+      using (Graphics g = Graphics.FromImage(b)) g.CopyFromScreen(Area.Location, Point.Empty, Area.Size);
+      int n = 0; for (int y = 60; y < b.Height; y++) for (int x = 0; x < b.Width; x += 2) { Color c = b.GetPixel(x, y); if (c.R > 200 && c.G < 80 && c.B < 110) n++; } return n > 150;
+    }
+  }
   static int Drive(string expect) {
     Thread.Sleep(700); if (!Front()) { Say("SKIPPED: could not come to the front"); return 2; }
-    for (int i = 0; i < (kind == "password" ? 20 : 45); i++) { Thread.Sleep(100); if (!Front()) { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); Say("SKIPPED: lost the front to " + Process.GetProcessById((int)pid).ProcessName); return 2; } }
+    Stopwatch since = Stopwatch.StartNew(); int ready = 0;
+    for (int i = 0; i < (kind == "password" ? 20 : 180) && ready < 8; i++) { Thread.Sleep(100); if (kind != "password" && (ready > 0 || Underlined())) ready++; if (!Front()) { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); Say("SKIPPED: lost the front to " + Process.GetProcessById((int)pid).ProcessName); return 2; } }
     Snap("1"); string first = get(); if (!Front()) return 2;
-    Keys(0x11, 0x12, 0x42);
+    if (Idle() < since.ElapsedMilliseconds) { Say("SKIPPED: someone used the mouse or keyboard during the test"); return 2; }
+    // People hold a shortcut for a moment. The plain box gets it instantly instead, which is what leaves the window's menu open.
+    byte[] hot = { 0x11, 0x12, 0x42 }; foreach (byte k in hot) keybd_event(k, 0, 0, IntPtr.Zero); if (kind != "edit") Thread.Sleep(70); Array.Reverse(hot); foreach (byte k in hot) keybd_event(k, 0, 2, IntPtr.Zero);
     Stopwatch w = Stopwatch.StartNew(); string last = first; long still = 0; int n = 0;
     while (w.ElapsedMilliseconds < 14000 && w.ElapsedMilliseconds - still < (last == first ? 3000 : 1500)) { Thread.Sleep(120); if (n < 9) Snap("eat" + n++); string t = get(); if (t != last) { last = t; still = w.ElapsedMilliseconds; } }
     Snap("2"); bool ok = last.Replace("\r\n", "\n").Replace('\r', '\n').Contains(expect.Replace("\\n", "\n"));
@@ -70,6 +80,7 @@ static class Live {
       return rc;
     }
     f = new Form { Text = "BLOT-LIVE test", StartPosition = FormStartPosition.Manual, Bounds = Area, BackColor = Color.White, Padding = new Padding(24, 150, 24, 24) };
+    f.Controls.Add(new Label { Text = "Blot is testing itself. Please don't touch the mouse or keyboard; this closes by itself.", AutoSize = true, Location = new Point(24, 18), Font = new Font("Segoe UI", 12), ForeColor = Color.DimGray });
     if (kind == "wpf") {
       var t = new System.Windows.Controls.TextBox { Text = text, FontSize = 20, AcceptsReturn = true, TextWrapping = System.Windows.TextWrapping.Wrap };
       f.Controls.Add(new System.Windows.Forms.Integration.ElementHost { Dock = DockStyle.Fill, Child = t }); get = () => (string)f.Invoke((Func<string>)(() => t.Text)); f.Shown += (s, e) => { t.Focus(); t.CaretIndex = t.Text.Length; };
