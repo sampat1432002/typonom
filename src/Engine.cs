@@ -168,6 +168,8 @@ static class Ink
         ok("curly quotes match straight ones", Find("it\u2019s its own", "", "it's") == 0);
         ok("prose filter", IsProse("this is fine text") && !IsProse("https://example.com/a?b=1") && !IsProse("hello"));
 
+        ok("reads chat boxes in editors, not code or terminals", Reader.IsChat("Message input", "messageInput_cKsPxg") && !Reader.IsChat("Chat.cs, Editor Group 1", "inputarea monaco-mouse-cursor-text") && !Reader.IsChat("Terminal 1, prompt", "xterm-helper-textarea") && !Reader.IsChat("Search", "input"));
+
         string[] para = { "I buyed teh milk.", "All good here." };
         Verdict[] v = Parse("```json\n{\"tone\":\"friendly\",\"issues\":[{\"p\":0,\"b\":\"I\",\"q\":\"buyed\",\"f\":\"bought\",\"t\":\"grammar\",\"w\":\"x\"}," +
             "{\"p\":0,\"b\":\"buyed\",\"q\":\"teh\",\"f\":\"the\",\"t\":\"spelling\",\"w\":\"x\"},{\"p\":0,\"q\":\"nope\",\"f\":\"yes\"},{\"p\":9,\"q\":\"I\",\"f\":\"we\"}," +

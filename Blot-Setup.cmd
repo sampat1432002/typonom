@@ -693,6 +693,8 @@ static class Ink
         ok("curly quotes match straight ones", Find("it\u2019s its own", "", "it's") == 0);
         ok("prose filter", IsProse("this is fine text") && !IsProse("https://example.com/a?b=1") && !IsProse("hello"));
 
+        ok("reads chat boxes in editors, not code or terminals", Reader.IsChat("Message input", "messageInput_cKsPxg") && !Reader.IsChat("Chat.cs, Editor Group 1", "inputarea monaco-mouse-cursor-text") && !Reader.IsChat("Terminal 1, prompt", "xterm-helper-textarea") && !Reader.IsChat("Search", "input"));
+
         string[] para = { "I buyed teh milk.", "All good here." };
         Verdict[] v = Parse("```json\n{\"tone\":\"friendly\",\"issues\":[{\"p\":0,\"b\":\"I\",\"q\":\"buyed\",\"f\":\"bought\",\"t\":\"grammar\",\"w\":\"x\"}," +
             "{\"p\":0,\"b\":\"buyed\",\"q\":\"teh\",\"f\":\"the\",\"t\":\"spelling\",\"w\":\"x\"},{\"p\":0,\"q\":\"nope\",\"f\":\"yes\"},{\"p\":9,\"q\":\"I\",\"f\":\"we\"}," +
@@ -2066,7 +2068,7 @@ class Reader : IDisposable
 {
     const int MaxText = 12000;
     const int PtText = 10014, PtValue = 10002, PropPassword = 30019, AttrReadOnly = 40015;
-    const int CtDocument = 50030;
+    const int CtDocument = 50030, CtEdit = 50004;
     static readonly Regex Secret = new Regex(@"passw|passcode|pass ?phrase|\bpin\b|cvv|cvc|card.?num|security.?code|\bssn\b|social.?security|one.?time|\botp\b|secret|token|api.?key|\biban\b|account.?num|routing.?num|seed.?(phrase|word)|(recovery|backup).?(phrase|word|code|key)|mnemonic|private.?key", RegexOptions.IgnoreCase);
     static readonly HashSet<string> Never = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
         // terminals and remote sessions
@@ -2074,7 +2076,13 @@ class Reader : IDisposable
         // password managers
         "1Password", "KeePass", "KeePassXC", "Bitwarden", "LastPass", "Dashlane", "ProtonPass", "NordPass", "Enpass", "keeperpasswordmanager" };
     static readonly HashSet<string> Code = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-        "Code", "Cursor", "Windsurf", "devenv", "idea64", "pycharm64", "webstorm64", "rider64", "clion64", "goland64", "phpstorm64", "studio64", "sublime_text", "notepad++", "Zed", "regedit", "SearchHost", "StartMenuExperienceHost", "explorer" };
+        "Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf", "devenv", "idea64", "pycharm64", "webstorm64", "rider64", "clion64", "goland64", "phpstorm64", "studio64", "sublime_text", "notepad++", "Zed", "regedit", "SearchHost", "StartMenuExperienceHost", "explorer" };
+    // Editors that host chat boxes (Claude Code, for one). Only those boxes are read there: never the code, the terminal, search or settings.
+    static readonly HashSet<string> Chatty = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf" };
+    public static bool IsChat(string label, string cls)
+    {
+        return Regex.IsMatch(label + " " + cls, @"message.?input|chat|composer|\bprompt\b", RegexOptions.IgnoreCase) && !Regex.IsMatch(cls, "monaco|inputarea|native-edit-context|xterm", RegexOptions.IgnoreCase);
+    }
     // Test runs set this so Blot only ever looks at the test windows.
     static readonly string Only = Environment.GetEnvironmentVariable("BLOT_ONLY") ?? "";
     static bool OutOfBounds(IntPtr h) { return Only.Length > 0 && !Native.TitleOf(h).Contains(Only); }
@@ -2196,7 +2204,7 @@ class Reader : IDisposable
         try { using (Process p = Process.GetProcessById((int)pid)) name = p.ProcessName; } catch (ArgumentException) { return; }
         if (OutOfBounds(fg)) { if (el != null || judged != null) Drop(); app = ""; return; }
         bool shut = Shut(name, fg);
-        if (shut || Code.Contains(name) || settings.IsMuted(name))
+        if (shut || Code.Contains(name) && !Chatty.Contains(name) || settings.IsMuted(name))
         {
             if (el != null) Drop();
             app = name; judged = null;
@@ -2209,6 +2217,7 @@ class Reader : IDisposable
         if (f.CurrentProcessId == (int)Own) return;
         if (el != null) Drop();
         judged = f; app = name; hwnd = fg; away = "";
+        if (Chatty.Contains(name) && !(f.CurrentControlType == CtEdit && IsChat(f.CurrentName ?? "", f.CurrentClassName ?? ""))) return;
         if (IsSecret(f)) { away = "a private field"; return; }
         IUIAutomationTextPattern t = f.GetCurrentPattern(PtText) as IUIAutomationTextPattern;
         IUIAutomationValuePattern v = f.GetCurrentPattern(PtValue) as IUIAutomationValuePattern;

@@ -14,7 +14,7 @@ Run the same file again to update. `Blot-Setup.cmd /uninstall` removes it.
 
 - **Type anywhere.** Underlines appear about a second or two after you pause: red for mistakes, blue for clarity, violet for tone.
 - **Hover** an underlined word and press **Fix**, **Ignore** or **Add to dictionary**.
-- **Ctrl+Alt+B** fixes everything in the box. In apps Blot can't read, such as code editors, select some text first and it corrects the selection.
+- **Ctrl+Alt+B** fixes everything in the box. In code editors Blot only reads chat boxes, such as Claude Code in VS Code. For anything else there, select some text first and it corrects the selection.
 - **Click the pet** for the full list and to rewrite: Improve, Shorten, Friendlier, More formal, or your own instruction.
 - **Right-click the pet** to choose another pet, pause, stop watching an app, or start with Windows.
 
