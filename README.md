@@ -60,6 +60,7 @@ The pet mirrors the tone of what you write, stays off your text, and says sorry 
 | Text boxes in Edge, Notepad and modern Windows apps | Yes, tested |
 | Other browsers and apps with ordinary text boxes | Should work |
 | Chat boxes in VS Code, Cursor and Windsurf | Built for Claude Code in VS Code; others may vary |
+| Sublime Text | Plain text, Markdown and commit messages, with the add-on that setup offers |
 | Code in an editor | Only text you select, with Ctrl+Alt+B |
 | Google Docs | No, it draws its own text |
 | Terminals and password managers | Never read |
@@ -71,6 +72,7 @@ The pet mirrors the tone of what you write, stays off your text, and says sorry 
 - Password fields, fields labelled like secrets, password managers and terminals are never read. The pet covers its eyes.
 - Your text is never written to disk by Typonom. `%APPDATA%\Typonom` holds settings, your dictionary and an error log without any of your text in it.
 - Typonom never sees your Claude password or tokens. It runs the `claude` program you installed and signed in to. It has no server, analytics or account of its own.
+- The Sublime Text add-on answers only Typonom on your own PC, and only while Sublime Text is in front and Typonom isn't paused. It leaves out code files, code blocks and the changes Git lists in a commit message.
 - To keep it out of an app, right-click the pet while you're in that app and choose **Don't watch**.
 
 ## Usage limits
@@ -85,6 +87,7 @@ Checks count towards your Claude plan's limits, shared with everything else you 
 | "You're signed out of Claude" | Run `claude` in a terminal and sign in |
 | "Claude Code is set up with an API key" | Run `claude` and sign in with your Claude account instead |
 | The pet covers its eyes | It's paused, or you're in a private field. Right-click it and choose **Resume watching** |
+| Nothing happens in Sublime Text | Run setup again and say yes to the add-on. It works in `.txt` and `.md` files and in new tabs set to Plain Text or Markdown |
 | No underlines in an app | Select the text and press Ctrl+Alt+B |
 | VS Code asks about a screen reader | Choose **No**. Typonom reads text boxes the way screen readers do |
 | Setup closes or says scripts are blocked | Your workplace may block PowerShell scripts. Ask your IT team |

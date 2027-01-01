@@ -99,6 +99,8 @@ static class Native
     // ---- classic Windows edit boxes: no text interface, but a full set of messages that work across processes ----
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+    /// <summary>Top left of the inside of a window, on screen.</summary>
+    public static Point Origin(IntPtr h) { POINT p = new POINT(); ClientToScreen(h, ref p); return new Point(p.X, p.Y); }
     static bool Ask(IntPtr h, uint m, long w, long l, out int r)
     {
         IntPtr x; bool ok = SendMessageTimeout(h, m, new IntPtr(w), new IntPtr(l), 2, 800, out x) != IntPtr.Zero; r = unchecked((int)x.ToInt64()); return ok;

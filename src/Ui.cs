@@ -312,7 +312,7 @@ class PanelWindow : Slip
         int n = v.Issues.Count;
         title.Text = settings.Paused ? "Paused" : v.Problem != null ? "Can\u2019t check right now" : v.Sight == Sight.LookingAway ? "Looking away" : v.Sight == Sight.Nothing ? "Click into some text"
             : n > 0 ? n + (n == 1 ? " suggestion" : " suggestions") : v.Checking ? "Reading\u2026" : v.Clean ? "Looks clean" : "Keep typing";
-        sub.Text = settings.Paused ? "I\u2019m not reading anything." : v.Problem != null ? v.Problem : v.Sight == Sight.LookingAway ? "I don\u2019t read " + v.Away + "." : v.Sight == Sight.Nothing ? "I\u2019ll check it as you write." : "Reads as " + v.Tone + ".";
+        sub.Text = settings.Paused ? "I\u2019m not reading anything." : v.Problem != null ? v.Problem : v.Sight == Sight.LookingAway ? "I don\u2019t read " + v.Away + "." : v.Sight == Sight.Nothing ? Reader.IsEditor(v.App) ? "I don\u2019t read code. Select some text and press Ctrl+Alt+B to fix it." : "I\u2019ll check it as you write." : "Reads as " + v.Tone + ".";
         all.Visibility = scroll.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed; all.Content = n == 1 ? "Fix it" : "Fix all " + n;
         string now = string.Join("|", v.Issues.Select(delegate(Issue i) { return i.Key + i.Off; }));
         if (now == sig) return; sig = now;

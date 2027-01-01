@@ -14,14 +14,18 @@ $me = $env:TYPONOM_SETUP; $dir = if ($env:TYPONOM_DIR) { $env:TYPONOM_DIR } else
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Typonom.lnk'; $quiet = [bool]$env:TYPONOM_DIR
 function Say($t, $c = 'Gray') { Write-Host "  $t" -ForegroundColor $c }
 function Ask($t) { (Read-Host "  $t [Y/n]") -notmatch '^\s*n' }
+$subl = "$env:APPDATA\Sublime Text\Packages", "$env:APPDATA\Sublime Text 3\Packages" | Where-Object { Test-Path $_ } | Select-Object -First 1
 function Get-Claude { $env:Path += ";$env:USERPROFILE\.local\bin;$env:APPDATA\npm"; Get-Command claude -ErrorAction SilentlyContinue | Select-Object -First 1 }
 Write-Host "`n  Typonom" -ForegroundColor Blue; Say "A desktop pet that eats your typos.`n"
 
 Get-Process Typonom -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dir\Typonom.exe" } | ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit(5000) | Out-Null }
 if ($env:TYPONOM_ARG -eq '/uninstall') {
     if ((Test-Path "$dir\Typonom.exe") -and (Test-Path "$dir\src\Pets.cs")) { Remove-Item $dir -Recurse -Force }
-    Remove-Item $link -ErrorAction SilentlyContinue
-    Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Typonom -ErrorAction SilentlyContinue
+    if (-not $quiet) {
+        Remove-Item $link -ErrorAction SilentlyContinue
+        if ($subl -and (Test-Path "$subl\Typonom\Typonom.py")) { Remove-Item "$subl\Typonom" -Recurse -Force }
+        Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Typonom -ErrorAction SilentlyContinue
+    }
     Say 'Typonom is uninstalled. Your dictionary and settings are still in %APPDATA%\Typonom.' Green; exit 0
 }
 
@@ -58,6 +62,12 @@ if (-not $quiet) {
     if ($new) { Set-ItemProperty $run -Name Typonom -Value "`"$dir\Typonom.exe`"" }
 }
 Say "Installed in $dir" Green
+# Sublime Text hides its text from other apps, so it needs a small add-on. An update refreshes the one that is there.
+if ($subl -and -not $quiet -and ((Test-Path "$subl\Typonom") -or (Ask 'Sublime Text is on this PC. Add Typonom to it too?'))) {
+    New-Item -ItemType Directory -Force "$subl\Typonom" | Out-Null
+    [IO.File]::WriteAllText("$subl\Typonom\Typonom.py", [IO.File]::ReadAllText("$dir\src\Typonom.py"))      # without the byte order mark
+    Say 'Added to Sublime Text. It works there right away.' Green
+}
 
 if ($quiet) { Say "Claude found: $([bool](Get-Claude))"; exit 0 }
 # Installing Claude Code and signing in happen in Anthropic's own installer and program, never through Typonom.
@@ -149,7 +159,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Typonom")]
 [assembly: AssemblyDescription("A desktop pet that eats your typos")]
-[assembly: AssemblyVersion("1.2.2.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 static class Log
@@ -724,6 +734,7 @@ static class Ink
         ok("reads chat boxes in editors, not code or terminals", Reader.IsChat("Message input", "messageInput_cKsPxg") && !Reader.IsChat("Chat.cs, Editor Group 1", "inputarea monaco-mouse-cursor-text") && !Reader.IsChat("Terminal 1, prompt", "xterm-helper-textarea") && !Reader.IsChat("Search", "input"));
 
         ok("the pet stays off the text", Room.SelfTest());
+        ok("talks to the Sublime Text add-on", Sublime.SelfTest());
         ok("petting calms it until there is more to be upset about", Comfort.SelfTest());
 
         string[] para = { "I buyed teh milk.", "All good here." };
@@ -1243,6 +1254,8 @@ static class Native
     // ---- classic Windows edit boxes: no text interface, but a full set of messages that work across processes ----
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+    /// <summary>Top left of the inside of a window, on screen.</summary>
+    public static Point Origin(IntPtr h) { POINT p = new POINT(); ClientToScreen(h, ref p); return new Point(p.X, p.Y); }
     static bool Ask(IntPtr h, uint m, long w, long l, out int r)
     {
         IntPtr x; bool ok = SendMessageTimeout(h, m, new IntPtr(w), new IntPtr(l), 2, 800, out x) != IntPtr.Zero; r = unchecked((int)x.ToInt64()); return ok;
@@ -2286,6 +2299,7 @@ class Reader : IDisposable
     {
         return Regex.IsMatch(label + " " + cls, @"message.?input|chat|composer|\bprompt\b", RegexOptions.IgnoreCase) && !Regex.IsMatch(cls, "monaco|inputarea|native-edit-context|xterm", RegexOptions.IgnoreCase);
     }
+    public static bool IsEditor(string name) { return Code.Contains(name) && name != "explorer" && name != "SearchHost" && name != "StartMenuExperienceHost" && name != "regedit"; }
     // Test runs set this so Typonom only ever looks at the test windows.
     static readonly string Only = Environment.GetEnvironmentVariable("TYPONOM_ONLY") ?? "";
     static bool OutOfBounds(IntPtr h) { return Only.Length > 0 && !Native.TitleOf(h).Contains(Only); }
@@ -2298,6 +2312,8 @@ class Reader : IDisposable
 
     IUIAutomation uia;
     IUIAutomationElement el, judged;             // judged: last element we decided about, watched or not
+    readonly Sublime sublime; bool guest; long file;      // guest: the text comes from the Sublime Text add-on, and el is null
+    bool On { get { return el != null || guest; } }
     IUIAutomationTextPattern tp; IUIAutomationValuePattern vp;
     IUIAutomationTextRange doc;
     IntPtr hwnd, classic; string app = "";       // classic: handle of an old-style Windows edit box, which only speaks messages
@@ -2311,6 +2327,7 @@ class Reader : IDisposable
     public Reader(Engine e, Settings s, Action<View> publishOnUi)
     {
         engine = e; settings = s; publish = publishOnUi; ui = Dispatcher.CurrentDispatcher;
+        sublime = new Sublime(Environment.GetEnvironmentVariable("TYPONOM_PIPE") ?? "Typonom.Sublime." + Environment.GetEnvironmentVariable("USERNAME"), Settings.Dir);
         Thread t = new Thread(Loop) { IsBackground = true, Name = "reader" };
         t.SetApartmentState(ApartmentState.MTA); t.Start();
     }
@@ -2337,9 +2354,10 @@ class Reader : IDisposable
                 Drop();
             }
         }
+        sublime.Dispose();
     }
 
-    void Drop() { classic = IntPtr.Zero; el = null; judged = null; tp = null; vp = null; doc = null; text = ""; mood = "neutral"; felt = new List<string>(); shown = new List<Issue>(); ranges.Clear(); away = ""; stale = true; Emit(new View()); }
+    void Drop() { classic = IntPtr.Zero; guest = false; el = null; judged = null; tp = null; vp = null; doc = null; text = ""; mood = "neutral"; felt = new List<string>(); shown = new List<Issue>(); ranges.Clear(); away = ""; stale = true; Emit(new View()); }
 
     void Emit(View v)
     {
@@ -2357,14 +2375,14 @@ class Reader : IDisposable
 
     void Tick()
     {
-        if (settings.Paused) { if (el != null || judged != null) Drop(); return; }
+        if (settings.Paused) { if (On || judged != null) Drop(); return; }
         IntPtr fg = Native.GetForegroundWindow();
         uint pid = Native.PidOf(fg);
         if (pid == 0) return;
         // While Typonom's own panel has the keyboard, keep looking at the box the user came from.
         if (pid != Own) Acquire(fg, pid);
-        else if (el != null && !Native.IsWindow(hwnd)) { Drop(); return; }
-        if (el == null) { Emit(new View { Sight = away.Length > 0 ? Sight.LookingAway : Sight.Nothing }); return; }
+        else if (On && !Native.IsWindow(hwnd)) { Drop(); return; }
+        if (!On) { Emit(new View { Sight = away.Length > 0 ? Sight.LookingAway : Sight.Nothing }); return; }
 
         string now = Read();
         if (now != text) { text = now; changed = DateTime.UtcNow; stale = true; }
@@ -2386,9 +2404,13 @@ class Reader : IDisposable
         if (fresh.Count > 0 && engine.Error == null) tone = mood;
         else { mood = tone; felt = paras.Select(delegate(KeyValuePair<int, string> p) { return p.Value; }).Where(delegate(string p) { Verdict j = engine.Lookup(p); return j != null && j.Tone == mood; }).ToList(); }
         if (stale || !Same(next, shown)) { Locate(next); stale = false; }
-        tagRECT r = el.CurrentBoundingRectangle;
-        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Felt = felt, Field = Box(r) }; v.Lines = Lines(v.Field);
-        foreach (Issue i in shown) { Measure(i, v.Field); v.Issues.Add(i); }
+        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Felt = felt, Field = guest ? sublime.Field : Box(el.CurrentBoundingRectangle) }; v.Lines = Lines(v.Field);
+        List<List<Rect>> spots = guest ? sublime.Spots(shown) : null;
+        for (int k = 0; k < shown.Count; k++)
+        {
+            Issue i = shown[k]; v.Issues.Add(i);
+            if (guest) { i.Rects = new List<Rect>(); foreach (Rect b in spots[k]) Visible(i, b, v.Field); } else Measure(i, v.Field);
+        }
         v.Checking = quiet <= 650 ? text.Trim().Length > 0 : fresh.Count > 0 && (engine.Busy || engine.Error == null);     // reads along from the first letter
         v.Clean = paras.Count > 0 && fresh.Count == 0 && shown.Count == 0;
         // Issues are shared with the UI thread, so publish copies.
@@ -2400,6 +2422,7 @@ class Reader : IDisposable
     List<Rect> Lines(Rect field)
     {
         if (text.Trim().Length == 0) return new List<Rect>();
+        if (guest) return sublime.Lines;
         if (tp == null) return null;
         if (text == linesOf && field == linesIn && (DateTime.UtcNow - linesAt).TotalMilliseconds < 700) return lines;
         linesOf = text; linesIn = field; linesAt = DateTime.UtcNow; lines = null;
@@ -2435,20 +2458,31 @@ class Reader : IDisposable
     {
         string name;
         try { using (Process p = Process.GetProcessById((int)pid)) name = p.ProcessName; } catch (ArgumentException) { return; }
-        if (OutOfBounds(fg)) { if (el != null || judged != null) Drop(); app = ""; return; }
+        if (OutOfBounds(fg)) { if (On || judged != null) Drop(); app = ""; return; }
         bool shut = Shut(name, fg);
+        if (name == "sublime_text" && !settings.IsMuted(name))
+        {
+            if (guest && hwnd == fg) return;        // Read notices when another file comes to the front
+            if (sublime.Look(fg))
+            {
+                if (On) Drop();
+                app = name; hwnd = fg; judged = null; away = Secret.IsMatch(sublime.File) ? "a private file" : "";
+                if (away.Length > 0) return;
+                engine.Warm(); guest = true; file = sublime.Id; text = ""; changed = DateTime.UtcNow; stale = true; return;
+            }
+        }
         if (shut || Code.Contains(name) && !Chatty.Contains(name) || settings.IsMuted(name))
         {
-            if (el != null) Drop();
+            if (On) Drop();
             app = name; judged = null;
             away = shut || settings.IsMuted(name) ? name : "";
             return;
         }
         IUIAutomationElement f = uia.GetFocusedElement();
-        if (f == null) { if (el != null) Drop(); return; }
+        if (f == null) { if (On) Drop(); return; }
         if (judged != null && uia.CompareElements(f, judged) != 0) return;   // same verdict as before, even if a password box gets un-masked
         if (f.CurrentProcessId == (int)Own) return;
-        if (el != null) Drop();
+        if (On) Drop();
         judged = f; app = name; hwnd = fg; away = "";
         if (Chatty.Contains(name) && !(f.CurrentControlType == CtEdit && IsChat(f.CurrentName ?? "", f.CurrentClassName ?? ""))) return;
         if (IsSecret(f)) { away = "a private field"; return; }
@@ -2485,6 +2519,11 @@ class Reader : IDisposable
 
     string Read()
     {
+        if (guest)
+        {
+            if (!sublime.Look(hwnd) || sublime.Id != file || Secret.IsMatch(sublime.File)) throw new InvalidOperationException();      // another file, a private name, or Sublime closed: start over
+            docStart = sublime.Whole ? 0 : -1; return sublime.Text;
+        }
         if (tp == null) { docStart = 0; string s = vp.CurrentValue ?? ""; return s.Length > MaxText ? "" : s; }
         doc = tp.DocumentRange;
         string t = doc.GetText(MaxText + 1) ?? "";
@@ -2552,13 +2591,16 @@ class Reader : IDisposable
         for (int k = 0; d != null && k + 3 < d.Length; k += 4)
         {
             if (d[k + 2] < 1 || d[k + 3] < 1) continue;
-            Rect box = new Rect(d[k], d[k + 1], d[k + 2], d[k + 3]);
-            // Scrolled out of the box: some apps still report where the word would be.
-            double mid = box.Y + box.Height * 0.6;
-            if (!field.IsEmpty && (mid < field.Top || mid > field.Bottom || box.Right < field.Left || box.X > field.Right)) continue;
-            if (!field.IsEmpty) box.Intersect(field);
-            if (!box.IsEmpty) i.Rects.Add(box);
+            Visible(i, new Rect(d[k], d[k + 1], d[k + 2], d[k + 3]), field);
         }
+    }
+    static void Visible(Issue i, Rect box, Rect field)
+    {
+        // Scrolled out of the box: some apps still report where the word would be.
+        double mid = box.Y + box.Height * 0.6;
+        if (!field.IsEmpty && (mid < field.Top || mid > field.Bottom || box.Right < field.Left || box.X > field.Right)) return;
+        if (!field.IsEmpty) box.Intersect(field);
+        if (!box.IsEmpty) i.Rects.Add(box);
     }
 
     const TextPatternRangeEndpoint S = TextPatternRangeEndpoint.TextPatternRangeEndpoint_Start, E = TextPatternRangeEndpoint.TextPatternRangeEndpoint_End;
@@ -2616,6 +2658,7 @@ class Reader : IDisposable
     {
         try
         {
+            if (guest) return sublime.From >= 0 ? text.Substring(sublime.From, sublime.To - sublime.From) : "";
             if (classic != IntPtr.Zero)
             {
                 int from, to;
@@ -2633,6 +2676,7 @@ class Reader : IDisposable
     {
         try
         {
+            if (guest) return sublime.To;
             if (classic != IntPtr.Zero) { int from, to; return Native.EditSelection(classic, out from, out to) ? to : -1; }
             IUIAutomationTextRangeArray a = tp.GetSelection();
             if (a == null || a.Length == 0) return -1;
@@ -2666,6 +2710,7 @@ class Reader : IDisposable
     {
         if (Native.PidOf(Native.GetForegroundWindow()) == Own) { Native.SetForegroundWindow(hwnd); Thread.Sleep(60); }
         if (Native.GetForegroundWindow() != hwnd) return false;
+        if (guest) return true;
         for (int i = 0; i < 10; i++)
         {
             IUIAutomationElement f = uia.GetFocusedElement();
@@ -2694,6 +2739,12 @@ class Reader : IDisposable
     /// <summary>Selects exactly text[off..off+q] in the app, proves it is selected, then types over it. Call Settle first.</summary>
     bool Swap(int off, string q, string f)
     {
+        if (guest)
+        {
+            bool done = sublime.Swap(off, q, f);        // the add-on checks the words, and puts the caret back
+            if (done) text = Read();
+            changed = DateTime.UtcNow; return done;
+        }
         string before = text;
         string want = Norm(before.Substring(0, off) + f + before.Substring(off + q.Length));
         if (tp == null && classic == IntPtr.Zero)
@@ -2756,7 +2807,7 @@ class Reader : IDisposable
             bool ok = false;
             try
             {
-                if (el != null && Settle())
+                if (On && Settle())
                 {
                     KeyValuePair<int, string> para;
                     int off = Relocate(issue, out para);
@@ -2793,18 +2844,19 @@ class Reader : IDisposable
             Scope s = new Scope();
             try
             {
-                if (el == null) s.Problem = "Click into some text first.";
+                if (!On) s.Problem = "Click into some text first.";
                 else
                 {
                     text = Read();
                     string sel = Selected();
-                    if (sel.Trim().Length > 0)
+                    if (guest && sublime.Code && (docStart == 0 || sel.Length > 0)) s.Problem = "There's code or notes in there that I leave alone. Select just the writing.";
+                    else if (sel.Trim().Length > 0)
                     {
                         s.Text = sel; s.IsSelection = true;
                         s.Start = Math.Max(0, Caret() - sel.Length);
                         if (s.Start + sel.Length > text.Length || text.Substring(s.Start, sel.Length) != sel) s.Problem = "I lost track of that selection. Select it again.";
                     }
-                    else if (docStart != 0) s.Problem = "This document is long. Select the part you want rewritten.";
+                    else if (docStart != 0) s.Problem = "This document is long. Select a part of it, up to a screen or so.";
                     else s.Text = text;
                     if (s.Problem == null && s.Text.Trim().Length < 3) s.Problem = "There's nothing to rewrite yet.";
                     if (s.Text.Length > MaxText) s.Problem = "That's too long. Select a shorter part.";
@@ -2822,7 +2874,7 @@ class Reader : IDisposable
             bool ok = false;
             try
             {
-                if (el != null && Settle())
+                if (On && Settle())
                 {
                     if (s.Start + s.Text.Length <= text.Length && text.Substring(s.Start, s.Text.Length) == s.Text)
                     {
@@ -2845,7 +2897,15 @@ class Reader : IDisposable
             string s = null; IntPtr h = Native.GetForegroundWindow();
             string name = "";
             try { using (Process p = Process.GetProcessById((int)Native.PidOf(h))) name = p.ProcessName; } catch (ArgumentException) { }
-            if (!OutOfBounds(h) && !Shut(name, h) && away != "a private field" && Native.WaitModifiersUp()) s = Clip.CopySelection(ui);
+            if (!OutOfBounds(h) && !Shut(name, h) && !away.StartsWith("a private") && Native.WaitModifiersUp()) s = Clip.CopySelection(ui);
+            // Code editors copy the whole line when nothing is selected, which looks just like a selected line.
+            // Giving up the line's end tells them apart: it leaves the same words selected, or something else entirely.
+            if (s != null && s.Trim().Length > 0 && Code.Contains(name) && s.IndexOf('\n') == s.Length - 1)
+            {
+                Native.Chord(0x10, 0x25, true); string t = Clip.CopySelection(ui);
+                if (t != null && t == s.TrimEnd('\r', '\n')) s = t;
+                else { if (t != s) Native.Chord(0x10, 0x27, true); s = null; }      // the same again: at the start of the file, where nothing moved
+            }
             Post(delegate { done(s, h); });
         });
     }
@@ -2981,6 +3041,365 @@ static class Room
             && pick(wide, full, 0) != 0 && pick(new Rect(0, 0, 1920, 1040), full, 0) == -1;       // nowhere left
     }
 }
+#=#FILE src\Sublime.cs
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+
+/// <summary>Talks to the Sublime Text add-on (Typonom.py). Sublime draws its own text and tells screen readers nothing, so this asks the add-on. Reader thread only.</summary>
+class Sublime : IDisposable
+{
+    readonly string name, keyFile, key = Guid.NewGuid().ToString("N");
+    NamedPipeServerStream pipe; IAsyncResult calling; DateTime again = DateTime.MinValue;
+    readonly byte[] chunk = new byte[65536];
+    string stamp = "";
+
+    public string Text = "", File = ""; public long Id; public bool Whole, Code;      // Code: some of the selection, or of the file, was left out
+    public Rect Field = Rect.Empty; public List<Rect> Lines = new List<Rect>();
+    public int From = -1, To = -1;              // the selection
+    Point origin; double dpi = 1;
+
+    public Sublime(string pipeName, string dir) { name = pipeName; keyFile = Path.Combine(dir, name + ".key"); }
+    public void Dispose() { HangUp(); try { System.IO.File.Delete(keyFile); } catch (Exception) { } }
+    void HangUp() { if (pipe != null) pipe.Dispose(); pipe = null; calling = null; stamp = ""; }
+
+    bool Ready()
+    {
+        if (pipe == null)
+        {
+            if (DateTime.UtcNow < again) return false;
+            try
+            {
+                System.IO.File.WriteAllText(keyFile, key);
+                PipeSecurity who = new PipeSecurity();
+                who.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
+                who.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User, PipeAccessRights.FullControl, AccessControlType.Allow));
+                pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 65536, 65536, who);
+                calling = pipe.BeginWaitForConnection(null, null);
+            }
+            catch (Exception) { HangUp(); again = DateTime.UtcNow.AddSeconds(5); return false; }
+        }
+        if (calling == null) return true;
+        if (!calling.IsCompleted) return false;
+        try { pipe.EndWaitForConnection(calling); calling = null; return true; } catch (IOException) { HangUp(); return false; }
+    }
+
+    static void Done(Task t) { if (!t.Wait(1500)) throw new TimeoutException(); }
+    /// <summary>One question, one answer; null when the add-on isn't there or can't say.</summary>
+    Dictionary<string, object> Ask(string what, Dictionary<string, object> q)
+    {
+        if (!Ready()) return null;
+        try
+        {
+            q["do"] = what; q["key"] = key;
+            byte[] b = new UTF8Encoding(false).GetBytes(Ink.Json(q) + "\n");
+            Done(pipe.WriteAsync(b, 0, b.Length));
+            MemoryStream all = new MemoryStream(); int n;
+            do
+            {
+                Task<int> t = pipe.ReadAsync(chunk, 0, chunk.Length); Done(t); n = t.Result;
+                if (n == 0) throw new IOException();
+                all.Write(chunk, 0, n);
+            } while (chunk[n - 1] != '\n');
+            Dictionary<string, object> r = Ink.Obj(Encoding.UTF8.GetString(all.ToArray()));
+            return Ink.Str(r, "ok") == "True" ? r : null;
+        }
+        catch (Exception) { HangUp(); return null; }       // Sublime closed or hung; the add-on calls again by itself
+    }
+
+    static double[] Nums(object o) { return ((object[])o).Select(delegate(object x) { return Convert.ToDouble(x); }).ToArray(); }
+    Rect Place(object o) { double[] r = Nums(o); return new Rect(origin.X + r[0] * dpi, origin.Y + r[1] * dpi, Math.Max(0, r[2] * dpi), Math.Max(0, r[3] * dpi)); }
+
+    /// <summary>Reads the file in front of that window. False when it isn't prose, or there is no add-on.</summary>
+    public bool Look(IntPtr h)
+    {
+        Dictionary<string, object> r = Ask("look", new Dictionary<string, object> { { "have", stamp } });
+        if (r == null || (Convert.ToInt64(r["hwnd"]) & 0xFFFFFFFF) != (h.ToInt64() & 0xFFFFFFFF)) return false;
+        if (r.ContainsKey("text")) Text = Ink.Str(r, "text");
+        stamp = Ink.Str(r, "stamp"); Id = Convert.ToInt64(r["id"]); File = Ink.Str(r, "name"); Whole = Ink.Str(r, "whole") == "True"; Code = Ink.Str(r, "code") == "True";
+        origin = Native.Origin(h); dpi = Native.Dpi(origin);
+        Field = Place(r["field"]); Lines = ((object[])r["lines"]).Select(delegate(object x) { Rect l = Place(x); l.Intersect(Field); return l; }).Where(delegate(Rect l) { return !l.IsEmpty; }).ToList();
+        double[] s = Nums(r["sel"]); From = (int)s[0]; To = (int)s[1];
+        return true;
+    }
+
+    /// <summary>Where each issue is on screen, one list per issue.</summary>
+    public List<List<Rect>> Spots(List<Issue> issues)
+    {
+        Dictionary<string, object> r = issues.Count == 0 ? null : Ask("spots", new Dictionary<string, object> { { "stamp", stamp }, { "spots", issues.Take(60).Select(delegate(Issue i) { return new[] { i.Off, i.End }; }).ToArray() } });
+        object[] at = r == null ? new object[0] : (object[])r["spots"];
+        return issues.Select(delegate(Issue i, int n) { return n < at.Length ? ((object[])at[n]).Select(Place).ToList() : new List<Rect>(); }).ToList();
+    }
+
+    /// <summary>Replaces the words if they are still exactly there.</summary>
+    public bool Swap(int at, string old, string with)
+    {
+        return Ask("swap", new Dictionary<string, object> { { "stamp", stamp }, { "at", at }, { "old", old }, { "new", with.Replace("\r\n", "\n").Replace('\r', '\n') } }) != null;
+    }
+
+    public static bool SelfTest()
+    {
+        string n = "Typonom.Test." + Guid.NewGuid().ToString("N"), dir = Path.GetTempPath(), heard = "";
+        using (Sublime s = new Sublime(n, dir))
+        {
+            s.Look(IntPtr.Zero);
+            Thread t = new Thread(delegate()
+            {
+                using (NamedPipeClientStream c = new NamedPipeClientStream(n))
+                {
+                    c.Connect(3000); StreamReader r = new StreamReader(c);
+                    foreach (string say in new[] { "{\"ok\":true,\"hwnd\":0,\"id\":4,\"name\":\"a.txt\",\"stamp\":\"4.1\",\"whole\":true,\"code\":true,\"field\":[0,0,500,300],\"lines\":[[10,20,80.5,18]],\"sel\":[2,5],\"text\":\"teh cat\"}", "{\"ok\":false}" })
+                    { heard += r.ReadLine(); byte[] b = Encoding.UTF8.GetBytes(say + "\n"); c.Write(b, 0, b.Length); }
+                    c.WaitForPipeDrain();
+                }
+            }) { IsBackground = true };
+            t.Start(); bool ok = false;
+            for (int i = 0; i < 100 && !ok; i++) { ok = s.Look(IntPtr.Zero); if (!ok) Thread.Sleep(30); }
+            ok = ok && s.Text == "teh cat" && s.Id == 4 && s.Lines.Count == 1 && Math.Abs(s.Lines[0].Height - 18 * s.dpi) < 0.01 && s.To == 5;
+            return ok && s.Code && !s.Swap(0, "teh", "the") && heard.Contains(s.key) && heard.Contains("\"old\":\"teh\"");
+        }
+    }
+}
+#=#FILE src\Typonom.py
+"""Lets Typonom read and fix what you write in Sublime Text. https://github.com/sampat1432002/typonom
+
+Sublime Text shows other apps nothing of its text, so Typonom asks here, over a pipe that only your Windows account can open.
+This answers and never speaks first. Typonom asks only while Sublime Text is in front and it isn't paused.
+Only prose is handed over: plain text, Markdown and commit messages, never code.
+"""
+import json
+import os
+import threading
+import time
+
+import sublime
+import sublime_plugin
+
+NAME = os.environ.get('TYPONOM_PIPE') or 'Typonom.Sublime.' + os.environ.get('USERNAME', '')       # pipes are shared by everyone signed in
+PROSE = ('.txt', '.text', '.md', '.markdown', '.mdown', '.mkd')
+MOST = 12000
+sent = {'stamp': None}          # the text Typonom has, so offsets can be translated and nothing is sent twice
+shape = {'key': None}
+left = {'key': None, 'at': 0}
+stopped = None
+
+
+def readable(v):
+    if v is None or v.is_loading() or v.is_read_only() or v.settings().get('is_widget') or (hasattr(v, 'element') and v.element()):
+        return False
+    base = (v.scope_name(0).split() or [''])[0]
+    if 'markdown' in base or base.startswith('text.git.commit'):
+        return True
+    name = v.file_name()
+    if base.startswith('source.') or os.path.basename(name or '').lower() == 'cmakelists.txt':      # code, whatever it is saved as
+        return False
+    return os.path.splitext(name)[1].lower() in PROSE if name else base.startswith('text.plain')
+
+
+# Typonom counts in UTF-16, where an emoji is two; Sublime Text counts it as one.
+def units(text, i):
+    return i + sum(1 for c in text[:i] if c > '\uffff')
+
+
+def points(text, u):
+    if len(text) == units(text, len(text)):
+        return u
+    n = 0
+    for i, c in enumerate(text):
+        if n >= u:
+            return i
+        n += 2 if c > '\uffff' else 1
+    return len(text)
+
+
+def left_out(v):
+    """Blanked, not read: code blocks, and in a commit message Git's own notes and the changes it lists under the cut line."""
+    key = (v.id(), v.change_count(), v.settings().get('syntax'))
+    if left['key'] != key or time.time() - left['at'] > 0.4:        # Sublime Text colours in the background, so what is code can show up a moment later
+        skip = v.find_by_selector('markup.raw.block, meta.frontmatter, markup.raw.code-fence, text.git.commit comment')
+        cut = v.find('^. -{24} >8 -{24}$', 0) if v.match_selector(0, 'text.git.commit') else None
+        if cut is not None and cut.begin() >= 0:
+            skip.append(sublime.Region(cut.begin(), v.size()))
+        left.update(key=key, at=time.time(), skip=skip)
+    return left['skip']
+
+
+def read(v):
+    a, b = 0, v.size()
+    if b > MOST:                # a long file: the lines on screen
+        r = v.visible_region()
+        if len(v.sel()) and v.sel()[0] and r.cover(v.sel()[0]).size() <= MOST:
+            r = r.cover(v.sel()[0])                 # and what is selected, even where it runs off screen
+        r = v.line(r)
+        a, b = r.begin(), r.end()
+        if b - a > MOST:        # stop between two lines, never halfway through a word
+            b = v.line(a + MOST).begin()
+            b = b if b > a else a + MOST
+    skip = [(max(r.begin(), a) - a, min(r.end(), b) - a) for r in left_out(v) if r.begin() < b and r.end() > a]
+    stamp = '%d.%d.%d.%d.%d' % (v.id(), v.change_count(), a, b, hash(tuple(skip)))
+    if sent['stamp'] != stamp:
+        text = raw = v.substr(sublime.Region(a, b))
+        for s, e in skip:
+            text = text[:s] + ''.join(c if c == '\n' else ' ' for c in text[s:e]) + text[e:]
+        sent.update(stamp=stamp, text=text, raw=raw, start=a, whole=b - a == v.size())
+    return sent
+
+
+def boxes(v, a, b):
+    """One box per row on screen, in window coordinates."""
+    h, out = v.line_height(), []
+    (x, y), (x2, y2) = v.text_to_window(a), v.text_to_window(b)
+    if y == y2:
+        return [[x, y, x2 - x, h]]
+    for p in range(a, min(b, a + 300)):
+        px, py = v.text_to_window(p)
+        if out and out[-1][1] == py:
+            out[-1][2] = px - out[-1][0] + v.em_width()
+        else:
+            out.append([px, py, v.em_width(), h])
+    return out
+
+
+def look(q):
+    w = sublime.active_window()
+    v = w.active_view() if w else None
+    if not readable(v):
+        return {'ok': False}
+    t, pos, size = read(v), v.viewport_position(), v.viewport_extent()
+    x, y = v.layout_to_window(pos)
+    key = (t['stamp'], pos, size, x, y, v.line_height())
+    if shape['key'] != key:
+        lines, h = [], v.line_height()
+        for r in v.split_by_newlines(v.visible_region())[:200]:
+            if r.empty():
+                continue
+            (ax, ay), (bx, by) = v.text_to_window(r.begin()), v.text_to_window(r.end())
+            lines.append([ax, ay, bx - ax, h] if ay == by else [x, ay, size[0], by - ay + h])
+        shape.update(key=key, lines=lines)
+    sel = v.sel()[0] if len(v.sel()) else sublime.Region(0, 0)
+    a, b = sel.begin() - t['start'], sel.end() - t['start']
+    inside = 0 <= a and b <= len(t['text'])
+    i, j = (a, b) if inside and a < b else (0, len(t['text']))
+    out = {'ok': True, 'hwnd': w.hwnd(), 'id': v.id(), 'name': os.path.basename(v.file_name()) if v.file_name() else v.name(), 'stamp': t['stamp'], 'whole': t['whole'], 'code': t['text'][i:j] != t['raw'][i:j],
+           'field': [x, y, size[0], size[1]], 'lines': shape['lines'], 'sel': [units(t['text'], a), units(t['text'], b)] if inside else [-1, -1]}
+    if q.get('have') != t['stamp']:
+        out['text'] = t['text']
+    return out
+
+
+def current(q):
+    """The view Typonom is talking about, if it is still in front and unchanged."""
+    w = sublime.active_window()
+    v = w.active_view() if w else None
+    return v if readable(v) and read(v)['stamp'] == q.get('stamp') else None
+
+
+def spots(q):
+    v = current(q)
+    if v is None:
+        return {'ok': False}
+    text, start = sent['text'], sent['start']
+    return {'ok': True, 'spots': [boxes(v, start + points(text, a), start + points(text, b)) for a, b in q['spots']]}
+
+
+def swap(q):
+    v = current(q)
+    if v is None:
+        return {'ok': False}
+    a = sent['start'] + points(sent['text'], q['at'])
+    if v.substr(sublime.Region(a, a + len(q['old']))) != q['old']:
+        return {'ok': False}
+    v.run_command('typonom_swap', {'a': a, 'b': a + len(q['old']), 'text': q['new']})
+    return {'ok': v.substr(sublime.Region(a, a + len(q['new']))) == q['new']}
+
+
+class TyponomSwapCommand(sublime_plugin.TextCommand):
+    """One replacement, one undo step. The caret stays where it was in the sentence."""
+    def run(self, edit, a, b, text):
+        def moved(p):
+            return p if p <= a else p + len(text) - (b - a) if p >= b else min(p, a + len(text))
+        keep = [sublime.Region(moved(r.a), moved(r.b)) for r in self.view.sel()]
+        self.view.replace(edit, sublime.Region(a, b), text)
+        self.view.sel().clear()
+        for r in keep:
+            self.view.sel().add(r)
+
+    def is_visible(self):
+        return False
+
+
+DO = {'look': look, 'spots': spots, 'swap': swap}
+
+
+def answer(q):
+    """Runs on Sublime Text's own thread, so the text can't change halfway through."""
+    box, done = {'ok': False}, threading.Event()
+    state = {'late': False}
+
+    def run():
+        try:
+            if not state['late']:
+                box.update(DO[q['do']](q))
+        except Exception as e:
+            box['ok'] = False
+            print('Typonom: ' + type(e).__name__)       # never the text itself
+        done.set()
+    sublime.set_timeout(run, 0)
+    if not done.wait(1):
+        state['late'] = True
+        return {'ok': False}
+    return box
+
+
+def talk(f, stop):
+    # Another account could open a pipe with this name first. Only the real Typonom can know what is in this file.
+    with open(os.path.join(os.environ['APPDATA'], 'Typonom', NAME + '.key')) as k:
+        key = k.read().strip()
+    buf = b''
+    while not stop.is_set():
+        while b'\n' not in buf:
+            got = f.read(65536)
+            if not got:
+                return
+            buf += got
+        line, buf = buf.split(b'\n', 1)
+        q = json.loads(line.decode('utf-8'))
+        if stop.is_set() or not key or q.get('key') != key:
+            return
+        out = json.dumps(answer(q)).encode('ascii') + b'\n'
+        while out:
+            out = out[f.write(out):]
+
+
+def serve(stop):
+    while not stop.is_set():
+        try:
+            with open('\\\\.\\pipe\\' + NAME, 'r+b', 0) as f:
+                talk(f, stop)
+        except (OSError, ValueError):
+            pass                # Typonom isn't running
+        stop.wait(2)
+
+
+def plugin_loaded():
+    global stopped
+    stopped = threading.Event()
+    t = threading.Thread(target=serve, args=(stopped,))
+    t.daemon = True
+    t.start()
+
+
+def plugin_unloaded():
+    if stopped:
+        stopped.set()
 #=#FILE src\Ui.cs
 using System;
 using System.Collections.Generic;
@@ -3296,7 +3715,7 @@ class PanelWindow : Slip
         int n = v.Issues.Count;
         title.Text = settings.Paused ? "Paused" : v.Problem != null ? "Can\u2019t check right now" : v.Sight == Sight.LookingAway ? "Looking away" : v.Sight == Sight.Nothing ? "Click into some text"
             : n > 0 ? n + (n == 1 ? " suggestion" : " suggestions") : v.Checking ? "Reading\u2026" : v.Clean ? "Looks clean" : "Keep typing";
-        sub.Text = settings.Paused ? "I\u2019m not reading anything." : v.Problem != null ? v.Problem : v.Sight == Sight.LookingAway ? "I don\u2019t read " + v.Away + "." : v.Sight == Sight.Nothing ? "I\u2019ll check it as you write." : "Reads as " + v.Tone + ".";
+        sub.Text = settings.Paused ? "I\u2019m not reading anything." : v.Problem != null ? v.Problem : v.Sight == Sight.LookingAway ? "I don\u2019t read " + v.Away + "." : v.Sight == Sight.Nothing ? Reader.IsEditor(v.App) ? "I don\u2019t read code. Select some text and press Ctrl+Alt+B to fix it." : "I\u2019ll check it as you write." : "Reads as " + v.Tone + ".";
         all.Visibility = scroll.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed; all.Content = n == 1 ? "Fix it" : "Fix all " + n;
         string now = string.Join("|", v.Issues.Select(delegate(Issue i) { return i.Key + i.Off; }));
         if (now == sig) return; sig = now;

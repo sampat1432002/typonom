@@ -49,6 +49,7 @@ class Reader : IDisposable
     {
         return Regex.IsMatch(label + " " + cls, @"message.?input|chat|composer|\bprompt\b", RegexOptions.IgnoreCase) && !Regex.IsMatch(cls, "monaco|inputarea|native-edit-context|xterm", RegexOptions.IgnoreCase);
     }
+    public static bool IsEditor(string name) { return Code.Contains(name) && name != "explorer" && name != "SearchHost" && name != "StartMenuExperienceHost" && name != "regedit"; }
     // Test runs set this so Typonom only ever looks at the test windows.
     static readonly string Only = Environment.GetEnvironmentVariable("TYPONOM_ONLY") ?? "";
     static bool OutOfBounds(IntPtr h) { return Only.Length > 0 && !Native.TitleOf(h).Contains(Only); }
@@ -61,6 +62,8 @@ class Reader : IDisposable
 
     IUIAutomation uia;
     IUIAutomationElement el, judged;             // judged: last element we decided about, watched or not
+    readonly Sublime sublime; bool guest; long file;      // guest: the text comes from the Sublime Text add-on, and el is null
+    bool On { get { return el != null || guest; } }
     IUIAutomationTextPattern tp; IUIAutomationValuePattern vp;
     IUIAutomationTextRange doc;
     IntPtr hwnd, classic; string app = "";       // classic: handle of an old-style Windows edit box, which only speaks messages
@@ -74,6 +77,7 @@ class Reader : IDisposable
     public Reader(Engine e, Settings s, Action<View> publishOnUi)
     {
         engine = e; settings = s; publish = publishOnUi; ui = Dispatcher.CurrentDispatcher;
+        sublime = new Sublime(Environment.GetEnvironmentVariable("TYPONOM_PIPE") ?? "Typonom.Sublime." + Environment.GetEnvironmentVariable("USERNAME"), Settings.Dir);
         Thread t = new Thread(Loop) { IsBackground = true, Name = "reader" };
         t.SetApartmentState(ApartmentState.MTA); t.Start();
     }
@@ -100,9 +104,10 @@ class Reader : IDisposable
                 Drop();
             }
         }
+        sublime.Dispose();
     }
 
-    void Drop() { classic = IntPtr.Zero; el = null; judged = null; tp = null; vp = null; doc = null; text = ""; mood = "neutral"; felt = new List<string>(); shown = new List<Issue>(); ranges.Clear(); away = ""; stale = true; Emit(new View()); }
+    void Drop() { classic = IntPtr.Zero; guest = false; el = null; judged = null; tp = null; vp = null; doc = null; text = ""; mood = "neutral"; felt = new List<string>(); shown = new List<Issue>(); ranges.Clear(); away = ""; stale = true; Emit(new View()); }
 
     void Emit(View v)
     {
@@ -120,14 +125,14 @@ class Reader : IDisposable
 
     void Tick()
     {
-        if (settings.Paused) { if (el != null || judged != null) Drop(); return; }
+        if (settings.Paused) { if (On || judged != null) Drop(); return; }
         IntPtr fg = Native.GetForegroundWindow();
         uint pid = Native.PidOf(fg);
         if (pid == 0) return;
         // While Typonom's own panel has the keyboard, keep looking at the box the user came from.
         if (pid != Own) Acquire(fg, pid);
-        else if (el != null && !Native.IsWindow(hwnd)) { Drop(); return; }
-        if (el == null) { Emit(new View { Sight = away.Length > 0 ? Sight.LookingAway : Sight.Nothing }); return; }
+        else if (On && !Native.IsWindow(hwnd)) { Drop(); return; }
+        if (!On) { Emit(new View { Sight = away.Length > 0 ? Sight.LookingAway : Sight.Nothing }); return; }
 
         string now = Read();
         if (now != text) { text = now; changed = DateTime.UtcNow; stale = true; }
@@ -149,9 +154,13 @@ class Reader : IDisposable
         if (fresh.Count > 0 && engine.Error == null) tone = mood;
         else { mood = tone; felt = paras.Select(delegate(KeyValuePair<int, string> p) { return p.Value; }).Where(delegate(string p) { Verdict j = engine.Lookup(p); return j != null && j.Tone == mood; }).ToList(); }
         if (stale || !Same(next, shown)) { Locate(next); stale = false; }
-        tagRECT r = el.CurrentBoundingRectangle;
-        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Felt = felt, Field = Box(r) }; v.Lines = Lines(v.Field);
-        foreach (Issue i in shown) { Measure(i, v.Field); v.Issues.Add(i); }
+        View v = new View { Sight = Sight.Watching, Text = text, Tone = tone, Felt = felt, Field = guest ? sublime.Field : Box(el.CurrentBoundingRectangle) }; v.Lines = Lines(v.Field);
+        List<List<Rect>> spots = guest ? sublime.Spots(shown) : null;
+        for (int k = 0; k < shown.Count; k++)
+        {
+            Issue i = shown[k]; v.Issues.Add(i);
+            if (guest) { i.Rects = new List<Rect>(); foreach (Rect b in spots[k]) Visible(i, b, v.Field); } else Measure(i, v.Field);
+        }
         v.Checking = quiet <= 650 ? text.Trim().Length > 0 : fresh.Count > 0 && (engine.Busy || engine.Error == null);     // reads along from the first letter
         v.Clean = paras.Count > 0 && fresh.Count == 0 && shown.Count == 0;
         // Issues are shared with the UI thread, so publish copies.
@@ -163,6 +172,7 @@ class Reader : IDisposable
     List<Rect> Lines(Rect field)
     {
         if (text.Trim().Length == 0) return new List<Rect>();
+        if (guest) return sublime.Lines;
         if (tp == null) return null;
         if (text == linesOf && field == linesIn && (DateTime.UtcNow - linesAt).TotalMilliseconds < 700) return lines;
         linesOf = text; linesIn = field; linesAt = DateTime.UtcNow; lines = null;
@@ -198,20 +208,31 @@ class Reader : IDisposable
     {
         string name;
         try { using (Process p = Process.GetProcessById((int)pid)) name = p.ProcessName; } catch (ArgumentException) { return; }
-        if (OutOfBounds(fg)) { if (el != null || judged != null) Drop(); app = ""; return; }
+        if (OutOfBounds(fg)) { if (On || judged != null) Drop(); app = ""; return; }
         bool shut = Shut(name, fg);
+        if (name == "sublime_text" && !settings.IsMuted(name))
+        {
+            if (guest && hwnd == fg) return;        // Read notices when another file comes to the front
+            if (sublime.Look(fg))
+            {
+                if (On) Drop();
+                app = name; hwnd = fg; judged = null; away = Secret.IsMatch(sublime.File) ? "a private file" : "";
+                if (away.Length > 0) return;
+                engine.Warm(); guest = true; file = sublime.Id; text = ""; changed = DateTime.UtcNow; stale = true; return;
+            }
+        }
         if (shut || Code.Contains(name) && !Chatty.Contains(name) || settings.IsMuted(name))
         {
-            if (el != null) Drop();
+            if (On) Drop();
             app = name; judged = null;
             away = shut || settings.IsMuted(name) ? name : "";
             return;
         }
         IUIAutomationElement f = uia.GetFocusedElement();
-        if (f == null) { if (el != null) Drop(); return; }
+        if (f == null) { if (On) Drop(); return; }
         if (judged != null && uia.CompareElements(f, judged) != 0) return;   // same verdict as before, even if a password box gets un-masked
         if (f.CurrentProcessId == (int)Own) return;
-        if (el != null) Drop();
+        if (On) Drop();
         judged = f; app = name; hwnd = fg; away = "";
         if (Chatty.Contains(name) && !(f.CurrentControlType == CtEdit && IsChat(f.CurrentName ?? "", f.CurrentClassName ?? ""))) return;
         if (IsSecret(f)) { away = "a private field"; return; }
@@ -248,6 +269,11 @@ class Reader : IDisposable
 
     string Read()
     {
+        if (guest)
+        {
+            if (!sublime.Look(hwnd) || sublime.Id != file || Secret.IsMatch(sublime.File)) throw new InvalidOperationException();      // another file, a private name, or Sublime closed: start over
+            docStart = sublime.Whole ? 0 : -1; return sublime.Text;
+        }
         if (tp == null) { docStart = 0; string s = vp.CurrentValue ?? ""; return s.Length > MaxText ? "" : s; }
         doc = tp.DocumentRange;
         string t = doc.GetText(MaxText + 1) ?? "";
@@ -315,13 +341,16 @@ class Reader : IDisposable
         for (int k = 0; d != null && k + 3 < d.Length; k += 4)
         {
             if (d[k + 2] < 1 || d[k + 3] < 1) continue;
-            Rect box = new Rect(d[k], d[k + 1], d[k + 2], d[k + 3]);
-            // Scrolled out of the box: some apps still report where the word would be.
-            double mid = box.Y + box.Height * 0.6;
-            if (!field.IsEmpty && (mid < field.Top || mid > field.Bottom || box.Right < field.Left || box.X > field.Right)) continue;
-            if (!field.IsEmpty) box.Intersect(field);
-            if (!box.IsEmpty) i.Rects.Add(box);
+            Visible(i, new Rect(d[k], d[k + 1], d[k + 2], d[k + 3]), field);
         }
+    }
+    static void Visible(Issue i, Rect box, Rect field)
+    {
+        // Scrolled out of the box: some apps still report where the word would be.
+        double mid = box.Y + box.Height * 0.6;
+        if (!field.IsEmpty && (mid < field.Top || mid > field.Bottom || box.Right < field.Left || box.X > field.Right)) return;
+        if (!field.IsEmpty) box.Intersect(field);
+        if (!box.IsEmpty) i.Rects.Add(box);
     }
 
     const TextPatternRangeEndpoint S = TextPatternRangeEndpoint.TextPatternRangeEndpoint_Start, E = TextPatternRangeEndpoint.TextPatternRangeEndpoint_End;
@@ -379,6 +408,7 @@ class Reader : IDisposable
     {
         try
         {
+            if (guest) return sublime.From >= 0 ? text.Substring(sublime.From, sublime.To - sublime.From) : "";
             if (classic != IntPtr.Zero)
             {
                 int from, to;
@@ -396,6 +426,7 @@ class Reader : IDisposable
     {
         try
         {
+            if (guest) return sublime.To;
             if (classic != IntPtr.Zero) { int from, to; return Native.EditSelection(classic, out from, out to) ? to : -1; }
             IUIAutomationTextRangeArray a = tp.GetSelection();
             if (a == null || a.Length == 0) return -1;
@@ -429,6 +460,7 @@ class Reader : IDisposable
     {
         if (Native.PidOf(Native.GetForegroundWindow()) == Own) { Native.SetForegroundWindow(hwnd); Thread.Sleep(60); }
         if (Native.GetForegroundWindow() != hwnd) return false;
+        if (guest) return true;
         for (int i = 0; i < 10; i++)
         {
             IUIAutomationElement f = uia.GetFocusedElement();
@@ -457,6 +489,12 @@ class Reader : IDisposable
     /// <summary>Selects exactly text[off..off+q] in the app, proves it is selected, then types over it. Call Settle first.</summary>
     bool Swap(int off, string q, string f)
     {
+        if (guest)
+        {
+            bool done = sublime.Swap(off, q, f);        // the add-on checks the words, and puts the caret back
+            if (done) text = Read();
+            changed = DateTime.UtcNow; return done;
+        }
         string before = text;
         string want = Norm(before.Substring(0, off) + f + before.Substring(off + q.Length));
         if (tp == null && classic == IntPtr.Zero)
@@ -519,7 +557,7 @@ class Reader : IDisposable
             bool ok = false;
             try
             {
-                if (el != null && Settle())
+                if (On && Settle())
                 {
                     KeyValuePair<int, string> para;
                     int off = Relocate(issue, out para);
@@ -556,18 +594,19 @@ class Reader : IDisposable
             Scope s = new Scope();
             try
             {
-                if (el == null) s.Problem = "Click into some text first.";
+                if (!On) s.Problem = "Click into some text first.";
                 else
                 {
                     text = Read();
                     string sel = Selected();
-                    if (sel.Trim().Length > 0)
+                    if (guest && sublime.Code && (docStart == 0 || sel.Length > 0)) s.Problem = "There's code or notes in there that I leave alone. Select just the writing.";
+                    else if (sel.Trim().Length > 0)
                     {
                         s.Text = sel; s.IsSelection = true;
                         s.Start = Math.Max(0, Caret() - sel.Length);
                         if (s.Start + sel.Length > text.Length || text.Substring(s.Start, sel.Length) != sel) s.Problem = "I lost track of that selection. Select it again.";
                     }
-                    else if (docStart != 0) s.Problem = "This document is long. Select the part you want rewritten.";
+                    else if (docStart != 0) s.Problem = "This document is long. Select a part of it, up to a screen or so.";
                     else s.Text = text;
                     if (s.Problem == null && s.Text.Trim().Length < 3) s.Problem = "There's nothing to rewrite yet.";
                     if (s.Text.Length > MaxText) s.Problem = "That's too long. Select a shorter part.";
@@ -585,7 +624,7 @@ class Reader : IDisposable
             bool ok = false;
             try
             {
-                if (el != null && Settle())
+                if (On && Settle())
                 {
                     if (s.Start + s.Text.Length <= text.Length && text.Substring(s.Start, s.Text.Length) == s.Text)
                     {
@@ -608,7 +647,15 @@ class Reader : IDisposable
             string s = null; IntPtr h = Native.GetForegroundWindow();
             string name = "";
             try { using (Process p = Process.GetProcessById((int)Native.PidOf(h))) name = p.ProcessName; } catch (ArgumentException) { }
-            if (!OutOfBounds(h) && !Shut(name, h) && away != "a private field" && Native.WaitModifiersUp()) s = Clip.CopySelection(ui);
+            if (!OutOfBounds(h) && !Shut(name, h) && !away.StartsWith("a private") && Native.WaitModifiersUp()) s = Clip.CopySelection(ui);
+            // Code editors copy the whole line when nothing is selected, which looks just like a selected line.
+            // Giving up the line's end tells them apart: it leaves the same words selected, or something else entirely.
+            if (s != null && s.Trim().Length > 0 && Code.Contains(name) && s.IndexOf('\n') == s.Length - 1)
+            {
+                Native.Chord(0x10, 0x25, true); string t = Clip.CopySelection(ui);
+                if (t != null && t == s.TrimEnd('\r', '\n')) s = t;
+                else { if (t != s) Native.Chord(0x10, 0x27, true); s = null; }      // the same again: at the start of the file, where nothing moved
+            }
             Post(delegate { done(s, h); });
         });
     }

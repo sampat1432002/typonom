@@ -171,6 +171,7 @@ static class Ink
         ok("reads chat boxes in editors, not code or terminals", Reader.IsChat("Message input", "messageInput_cKsPxg") && !Reader.IsChat("Chat.cs, Editor Group 1", "inputarea monaco-mouse-cursor-text") && !Reader.IsChat("Terminal 1, prompt", "xterm-helper-textarea") && !Reader.IsChat("Search", "input"));
 
         ok("the pet stays off the text", Room.SelfTest());
+        ok("talks to the Sublime Text add-on", Sublime.SelfTest());
         ok("petting calms it until there is more to be upset about", Comfort.SelfTest());
 
         string[] para = { "I buyed teh milk.", "All good here." };

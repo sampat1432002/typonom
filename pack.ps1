@@ -6,14 +6,18 @@ $me = $env:TYPONOM_SETUP; $dir = if ($env:TYPONOM_DIR) { $env:TYPONOM_DIR } else
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Typonom.lnk'; $quiet = [bool]$env:TYPONOM_DIR
 function Say($t, $c = 'Gray') { Write-Host "  $t" -ForegroundColor $c }
 function Ask($t) { (Read-Host "  $t [Y/n]") -notmatch '^\s*n' }
+$subl = "$env:APPDATA\Sublime Text\Packages", "$env:APPDATA\Sublime Text 3\Packages" | Where-Object { Test-Path $_ } | Select-Object -First 1
 function Get-Claude { $env:Path += ";$env:USERPROFILE\.local\bin;$env:APPDATA\npm"; Get-Command claude -ErrorAction SilentlyContinue | Select-Object -First 1 }
 Write-Host "`n  Typonom" -ForegroundColor Blue; Say "A desktop pet that eats your typos.`n"
 
 Get-Process Typonom -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dir\Typonom.exe" } | ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit(5000) | Out-Null }
 if ($env:TYPONOM_ARG -eq '/uninstall') {
     if ((Test-Path "$dir\Typonom.exe") -and (Test-Path "$dir\src\Pets.cs")) { Remove-Item $dir -Recurse -Force }
-    Remove-Item $link -ErrorAction SilentlyContinue
-    Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Typonom -ErrorAction SilentlyContinue
+    if (-not $quiet) {
+        Remove-Item $link -ErrorAction SilentlyContinue
+        if ($subl -and (Test-Path "$subl\Typonom\Typonom.py")) { Remove-Item "$subl\Typonom" -Recurse -Force }
+        Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Typonom -ErrorAction SilentlyContinue
+    }
     Say 'Typonom is uninstalled. Your dictionary and settings are still in %APPDATA%\Typonom.' Green; exit 0
 }
 
@@ -50,6 +54,12 @@ if (-not $quiet) {
     if ($new) { Set-ItemProperty $run -Name Typonom -Value "`"$dir\Typonom.exe`"" }
 }
 Say "Installed in $dir" Green
+# Sublime Text hides its text from other apps, so it needs a small add-on. An update refreshes the one that is there.
+if ($subl -and -not $quiet -and ((Test-Path "$subl\Typonom") -or (Ask 'Sublime Text is on this PC. Add Typonom to it too?'))) {
+    New-Item -ItemType Directory -Force "$subl\Typonom" | Out-Null
+    [IO.File]::WriteAllText("$subl\Typonom\Typonom.py", [IO.File]::ReadAllText("$dir\src\Typonom.py"))      # without the byte order mark
+    Say 'Added to Sublime Text. It works there right away.' Green
+}
 
 if ($quiet) { Say "Claude found: $([bool](Get-Claude))"; exit 0 }
 # Installing Claude Code and signing in happen in Anthropic's own installer and program, never through Typonom.
