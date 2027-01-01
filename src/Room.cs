@@ -24,7 +24,7 @@ static class Room
     public static List<Point> Spots(Rect f, Rect work, double d)
     {
         double floor = Math.Min(f.Bottom, work.Bottom); List<Point> l = new List<Point>();
-        if (Tall(f, d)) l.Add(new Point(f.Right - 58 * d, f.Bottom - 12 * d));
+        if (Tall(f, d)) l.Add(new Point(f.Right - 58 * d, Math.Min(f.Bottom - 12 * d, work.Bottom)));
         l.Add(new Point(f.Right + 36 * d, floor)); l.Add(new Point(f.Left - 36 * d, floor)); l.Add(new Point(f.Right - 44 * d, f.Top + 3 * d)); l.Add(new Point(f.Right - 44 * d, f.Bottom + 68 * d));
         return l;
     }
@@ -47,7 +47,7 @@ static class Room
         Func<Rect, List<Rect>, int, int> pick = delegate(Rect f, List<Rect> l, int now) { return Pick(Spots(f, work, 1), Taken(f, l, 1), work, 1, now); };
         List<Rect> none = new List<Rect>(), top = new List<Rect> { new Rect(410, 310, 700, 25) }, low = new List<Rect> { new Rect(410, 310, 780, 25), new Rect(410, 640, 700, 25) }, near = new List<Rect> { new Rect(410, 640, 680, 25) }, left = new List<Rect> { new Rect(410, 640, 200, 25) };
         List<Rect> full = Enumerable.Range(0, 37).Select(delegate(int i) { return new Rect(5, 102 + i * 25, 1900, 25); }).ToList();
-        return pick(box, none, 0) == 0 && pick(box, top, 0) == 0 && pick(box, left, 0) == 0      // the corner is free
+        return pick(box, none, 0) == 0 && pick(new Rect(-8, -8, 1936, 1066), none, 0) == 0 && pick(box, top, 0) == 0 && pick(box, left, 0) == 0      // the corner is free
             && pick(box, low, 0) == 1 && pick(box, near, 0) == 1                                    // text reached it, or is about to
             && pick(box, left, 1) == 1                                                              // no hopping back and forth
             && pick(box, null, 0) == 1 && pick(chat, none, 0) == 0 && Spots(chat, work, 1)[0].X > chat.Right

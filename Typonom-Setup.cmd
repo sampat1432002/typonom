@@ -149,7 +149,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Typonom")]
 [assembly: AssemblyDescription("A desktop pet that eats your typos")]
-[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.2.2.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 static class Log
@@ -1791,6 +1791,8 @@ class PetWindow : Window
     public Point? Interest;             // something on screen worth looking at
     public bool Follow = true, Thinking;
     public event Action Clicked; public event Action<Point> MenuWanted;
+    /// <summary>The part of the screen it lives in. Its feet and outline reach up to 9 below the line it stands on, so that line sits a little above the taskbar.</summary>
+    static Rect Ground(Point p) { Rect w = Native.WorkArea(p); w.Height -= 10 * Native.Dpi(p); return w; }
     static bool Calm { get { return !SystemParameters.ClientAreaAnimation; } }
 
     public PetWindow()
@@ -1798,8 +1800,7 @@ class PetWindow : Window
         Title = "Typonom"; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = null; ShowInTaskbar = false; ShowActivated = false; Topmost = true;
         ResizeMode = ResizeMode.NoResize; Width = Height = PetBody.Size; Content = Body; UseLayoutRounding = false; Cursor = Cursors.Hand;
         Native.Float(this, false, false);
-        Rect w = Native.WorkArea(new Point(SystemParameters.PrimaryScreenWidth - 1, 10));
-        w = Native.WorkArea(new Point(10, 10));
+        Rect w = Ground(new Point(10, 10));
         at = new Point(w.Right - 150, w.Top + w.Height * 0.35); way = Way.Fall;     // drops in
         MouseLeftButtonDown += delegate { pressed = true; pressAt = Native.Cursor(); grab = new Point(at.X - pressAt.X, at.Y - pressAt.Y); CaptureMouse(); };
         MouseLeftButtonUp += delegate { Release(true); };
@@ -1845,7 +1846,7 @@ class PetWindow : Window
         Body.Count = nv.Issues.Count; Body.Tone = comfort.Feel(nv);
         perch = null; taken = null;
         if (nv.Sight != Sight.Watching || nv.Field.IsEmpty) return;
-        Rect f = nv.Field; Point mid = new Point(f.X + f.Width / 2, f.Y + f.Height / 2); double d = Native.Dpi(mid); Rect w = Native.WorkArea(mid);
+        Rect f = nv.Field; Point mid = new Point(f.X + f.Width / 2, f.Y + f.Height / 2); double d = Native.Dpi(mid); Rect w = Ground(mid);
         taken = Room.Taken(f, nv.Lines, d);
         if (!Follow || restIn == nv.App) return;
         bool other = spotApp != nv.App || Math.Abs(f.X - spotFor.X) + Math.Abs(f.Y - spotFor.Y) + Math.Abs(f.Width - spotFor.Width) > 60 * d;
@@ -1903,7 +1904,7 @@ class PetWindow : Window
         stay -= dt; happy -= dt; petted = Math.Max(0, petted - dt * 120);
 
         if (pressed && onLand == null && way != Way.Drag && (cur - pressAt).Length > 5 * dpi) { way = Way.Drag; onLand = null; Body.Mouth = 0; }
-        Rect wa = Native.WorkArea(new Point(at.X, at.Y - 10)); dpi = Native.Dpi(at);
+        Rect wa = Ground(new Point(at.X, at.Y - 10)); dpi = Native.Dpi(at);
         Point prev = at;
 
         if (way == Way.Drag) { at = new Point(cur.X + grab.X, cur.Y + grab.Y); v = (at - prev) / dt; lastV = lastV * 0.6 + v * 0.4; }
@@ -1925,8 +1926,8 @@ class PetWindow : Window
             v.Y += 3000 * dpi * dt; at += v * dt;
             double lo = wa.Left + 36 * dpi, hi = wa.Right - 36 * dpi;
             // Bounce off the outer edge only; an adjacent monitor is open air.
-            if (at.X < lo && Native.WorkArea(new Point(wa.Left - 20, at.Y - 10)) == wa) { at.X = lo; v.X = Math.Abs(v.X) * 0.55; Body.Bump(3); }
-            if (at.X > hi && Native.WorkArea(new Point(wa.Right + 20, at.Y - 10)) == wa) { at.X = hi; v.X = -Math.Abs(v.X) * 0.55; Body.Bump(3); }
+            if (at.X < lo && Ground(new Point(wa.Left - 20, at.Y - 10)) == wa) { at.X = lo; v.X = Math.Abs(v.X) * 0.55; Body.Bump(3); }
+            if (at.X > hi && Ground(new Point(wa.Right + 20, at.Y - 10)) == wa) { at.X = hi; v.X = -Math.Abs(v.X) * 0.55; Body.Bump(3); }
             Body.Air = Math.Max(0, (wa.Bottom - at.Y) / dpi);
             if (at.Y >= wa.Bottom)
             {
@@ -2950,7 +2951,7 @@ static class Room
     public static List<Point> Spots(Rect f, Rect work, double d)
     {
         double floor = Math.Min(f.Bottom, work.Bottom); List<Point> l = new List<Point>();
-        if (Tall(f, d)) l.Add(new Point(f.Right - 58 * d, f.Bottom - 12 * d));
+        if (Tall(f, d)) l.Add(new Point(f.Right - 58 * d, Math.Min(f.Bottom - 12 * d, work.Bottom)));
         l.Add(new Point(f.Right + 36 * d, floor)); l.Add(new Point(f.Left - 36 * d, floor)); l.Add(new Point(f.Right - 44 * d, f.Top + 3 * d)); l.Add(new Point(f.Right - 44 * d, f.Bottom + 68 * d));
         return l;
     }
@@ -2973,7 +2974,7 @@ static class Room
         Func<Rect, List<Rect>, int, int> pick = delegate(Rect f, List<Rect> l, int now) { return Pick(Spots(f, work, 1), Taken(f, l, 1), work, 1, now); };
         List<Rect> none = new List<Rect>(), top = new List<Rect> { new Rect(410, 310, 700, 25) }, low = new List<Rect> { new Rect(410, 310, 780, 25), new Rect(410, 640, 700, 25) }, near = new List<Rect> { new Rect(410, 640, 680, 25) }, left = new List<Rect> { new Rect(410, 640, 200, 25) };
         List<Rect> full = Enumerable.Range(0, 37).Select(delegate(int i) { return new Rect(5, 102 + i * 25, 1900, 25); }).ToList();
-        return pick(box, none, 0) == 0 && pick(box, top, 0) == 0 && pick(box, left, 0) == 0      // the corner is free
+        return pick(box, none, 0) == 0 && pick(new Rect(-8, -8, 1936, 1066), none, 0) == 0 && pick(box, top, 0) == 0 && pick(box, left, 0) == 0      // the corner is free
             && pick(box, low, 0) == 1 && pick(box, near, 0) == 1                                    // text reached it, or is about to
             && pick(box, left, 1) == 1                                                              // no hopping back and forth
             && pick(box, null, 0) == 1 && pick(chat, none, 0) == 0 && Spots(chat, work, 1)[0].X > chat.Right
