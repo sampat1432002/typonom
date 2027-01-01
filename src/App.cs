@@ -16,7 +16,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Typonom")]
 [assembly: AssemblyDescription("A desktop pet that eats your typos")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 static class Log
@@ -44,7 +44,8 @@ class Settings
     static readonly string file = Path.Combine(Dir, "settings.json");
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     readonly object gate = new object();
-    readonly HashSet<string> words = new HashSet<string>(StringComparer.OrdinalIgnoreCase), muted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> words = new HashSet<string>(StringComparer.OrdinalIgnoreCase), muted = new HashSet<string>(StringComparer.OrdinalIgnoreCase), sites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, string> names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);      // what the excluded apps are called, for when they aren't running
     public volatile bool Paused, Follow = true, Welcomed; public int Eaten; public string Pet = "drop";
 
     public Settings()
@@ -58,6 +59,8 @@ class Settings
             string b = Ink.Str(o, "pet"); if (PetBody.Breeds.Any(delegate(string[] x) { return x[0] == b; })) Pet = b;
             foreach (object w in (Ink.Get(o, "dictionary") as object[]) ?? new object[0]) words.Add(w.ToString());
             foreach (object w in (Ink.Get(o, "muted") as object[]) ?? new object[0]) muted.Add(w.ToString());
+            foreach (object w in (Ink.Get(o, "sites") as object[]) ?? new object[0]) sites.Add(w.ToString());
+            foreach (KeyValuePair<string, object> n in (Ink.Get(o, "names") as Dictionary<string, object>) ?? new Dictionary<string, object>()) if (muted.Contains(n.Key)) Reader.Call(n.Key, names[n.Key] = n.Value.ToString());
         }
         catch (Exception e) { Log.Write(e); }
     }
@@ -67,7 +70,7 @@ class Settings
             try
             {
                 string tmp = file + ".tmp";
-                File.WriteAllText(tmp, Ink.Json(new Dictionary<string, object> { { "paused", Paused }, { "follow", Follow }, { "welcomed", Welcomed }, { "eaten", Eaten }, { "pet", Pet }, { "dictionary", words.ToArray() }, { "muted", muted.ToArray() } }));
+                File.WriteAllText(tmp, Ink.Json(new Dictionary<string, object> { { "paused", Paused }, { "follow", Follow }, { "welcomed", Welcomed }, { "eaten", Eaten }, { "pet", Pet }, { "dictionary", words.ToArray() }, { "muted", muted.ToArray() }, { "sites", sites.ToArray() }, { "names", names } }));
                 if (File.Exists(file)) File.Replace(tmp, file, null); else File.Move(tmp, file);
             }
             catch (Exception e) { Log.Write(e); }
@@ -75,7 +78,18 @@ class Settings
     public bool Knows(string w) { lock (gate) return words.Contains(w); }
     public void Learn(string w) { lock (gate) words.Add(w); Save(); }
     public bool IsMuted(string app) { lock (gate) return muted.Contains(app); }
-    public void ToggleMute(string app) { lock (gate) if (!muted.Remove(app)) muted.Add(app); Save(); }
+    public void ToggleMute(string app)
+    {
+        string l = Reader.Label(app);
+        lock (gate) if (muted.Remove(app)) names.Remove(app); else { muted.Add(app); if (l != app) names[app] = l; }
+        Save();
+    }
+    /// <summary>The excluded site this one falls under, or null. Leaving out google.com leaves out mail.google.com too.</summary>
+    public string MutedSite(string host) { lock (gate) return sites.FirstOrDefault(delegate(string s) { return host.Equals(s, StringComparison.OrdinalIgnoreCase) || host.EndsWith("." + s, StringComparison.OrdinalIgnoreCase); }); }
+    public void ToggleSite(string host) { lock (gate) if (!sites.Remove(host)) sites.Add(host); Save(); }
+    public bool AnySites { get { lock (gate) return sites.Count > 0; } }
+    public string[] MutedApps { get { lock (gate) return muted.OrderBy(delegate(string s) { return s; }).ToArray(); } }
+    public string[] MutedSites { get { lock (gate) return sites.OrderBy(delegate(string s) { return s; }).ToArray(); } }
 
     public static bool Autostart
     {
@@ -94,7 +108,7 @@ class App : Application
     PetWindow pet; Underlines lines; IssueCard card; PanelWindow panel; Speech speech; PetPicker picker; PetGuide guide;
     Forms.NotifyIcon tray; HwndSource keys;
     View view = new View();
-    string hot; DateTime hotSince, coldSince; string lastProblem; string lastApp = "";
+    string hot; DateTime hotSince, coldSince; string lastProblem; string lastApp = "", lastSite = "";
     bool eating;
 
     [STAThread]
@@ -166,6 +180,7 @@ class App : Application
         reader = new Reader(engine, settings, Seen);
         panel.GetScope = delegate(Action<Scope> done) { engine.WarmRewriter(); reader.GetScope(done); }; panel.Replace = delegate(Scope s, string t, Action<bool> done) { reader.Replace(s, t, delegate(bool ok) { if (ok) pet.Cheer(); done(ok); }); };
         panel.Rewrite = delegate(string t, string how, Action<string, string> done) { engine.Rewrite(t, how, delegate(string r, string e) { Dispatcher.BeginInvoke((Action)delegate { done(r, e); }); }); };
+        panel.Places = Places;
         panel.Show(view);
 
         MakeTray(); HotKey();
@@ -187,7 +202,7 @@ class App : Application
 
     void Seen(View v)
     {
-        view = v; if (v.App.Length > 0) lastApp = v.App;
+        view = v; if (v.App.Length > 0 && !Reader.IsShell(v.App)) { lastApp = v.App; lastSite = v.Site; }
         pet.React(v); panel.Show(v);
         if (v.Problem != null && v.Problem != lastProblem && v.Sight == Sight.Watching) speech.Say(v.Problem, pet.Bounds, 9);
         if (v.Problem == null || v.Sight == Sight.Watching) lastProblem = v.Problem;
@@ -271,6 +286,7 @@ class App : Application
         // An app Typonom can't read, such as a code editor: fix the selection by way of the clipboard.
         reader.Grab(delegate(string s, IntPtr h)
         {
+            if (view.Sight == Sight.LookingAway) { speech.Say("I don\u2019t read " + view.Away + ".", pet.Bounds, 4); return; }
             if (string.IsNullOrWhiteSpace(s) || s.IndexOf('\n') == s.Length - 1) { speech.Say("I can\u2019t see the text in this app. Select some, then press Ctrl+Alt+B.", pet.Bounds, 5); return; }
             if (s.Length > 12000) { speech.Say("That\u2019s too long. Select a shorter part.", pet.Bounds, 4); return; }
             pet.Thinking = true;
@@ -296,16 +312,36 @@ class App : Application
         settings.Paused = !settings.Paused; settings.Save(); pet.Covered = settings.Paused; if (!settings.Paused) engine.Retry();
         if (settings.Paused) Seen(new View()); else { reader.Refresh(); panel.Show(view); }
     }
+    /// <summary>Where Typonom is, as things to click: leave out this site or this app, or let it back in.</summary>
+    List<KeyValuePair<string, Action>> Places()
+    {
+        List<KeyValuePair<string, Action>> l = new List<KeyValuePair<string, Action>>(); string a = lastApp, h = lastSite;
+        if (settings.Paused || a.Length == 0 || Reader.NeverReads(a)) return l;
+        bool off = settings.IsMuted(a); string out_ = h.Length > 0 ? settings.MutedSite(h) : null;
+        if (h.Length > 0 && !off) { string s = out_ ?? h; l.Add(new KeyValuePair<string, Action>(out_ != null ? "Read " + s + " again" : "Exclude " + s, delegate { Exclude(s, true); })); }
+        if (out_ == null || off) l.Add(new KeyValuePair<string, Action>(off ? "Read " + Reader.Label(a) + " again" : "Exclude " + Reader.Label(a), delegate { Exclude(a, false); }));
+        return l;
+    }
+    void Exclude(string what, bool isSite)
+    {
+        if (isSite) settings.ToggleSite(what); else settings.ToggleMute(what);
+        bool off = isSite ? settings.MutedSite(what) != null : settings.IsMuted(what); string name = isSite ? what : Reader.Label(what);
+        panel.Shut(); card.Away(); reader.Reconsider();
+        speech.Say(off ? "Okay, I won\u2019t read " + name + ". Right-click me to change that." : "Okay, " + name + " isn\u2019t excluded any more.", pet.Bounds, 5);
+    }
     void Fill(Forms.ToolStripItemCollection m)
     {
         m.Clear();
         m.Add("Choose a pet\u2026", null, delegate { Pets(); });
         m.Add("Pet guide\u2026", null, delegate { Guide(); });
         m.Add(settings.Paused ? "Resume watching" : "Pause watching", null, delegate { TogglePause(); });
-        if (lastApp.Length > 0)
+        foreach (KeyValuePair<string, Action> p in Places()) { Action go = p.Value; m.Add(p.Key.Replace("&", "&&"), null, delegate { go(); }); }
+        string[] apps = settings.MutedApps, sites = settings.MutedSites;
+        if (apps.Length + sites.Length > 0)
         {
-            string a = lastApp; bool off = settings.IsMuted(a);
-            m.Add(off ? "Watch " + a + " again" : "Don\u2019t watch " + a, null, delegate { settings.ToggleMute(a); });
+            Forms.ToolStripMenuItem x = new Forms.ToolStripMenuItem("Excluded"); m.Add(x);
+            foreach (string s0 in sites) { string h = s0; x.DropDownItems.Add("Read " + h + " again", null, delegate { Exclude(h, true); }); }
+            foreach (string a0 in apps) { string a = a0; x.DropDownItems.Add(("Read " + Reader.Label(a) + " again").Replace("&", "&&"), null, delegate { Exclude(a, false); }); }
         }
         Forms.ToolStripMenuItem f = new Forms.ToolStripMenuItem("Follow me to text boxes") { Checked = settings.Follow }; f.Click += delegate { settings.Follow = pet.Follow = !settings.Follow; settings.Save(); pet.React(view); }; m.Add(f);
         Forms.ToolStripMenuItem s = new Forms.ToolStripMenuItem("Start with Windows") { Checked = Settings.Autostart }; s.Click += delegate { Settings.Autostart = !Settings.Autostart; }; m.Add(s);
@@ -383,7 +419,7 @@ static class Art
             Issue one = new Issue { Q = "becuase", F = "because", Kind = "spelling", Why = "Misspelled conjunction.", Off = 4 }, two = new Issue { Q = "has went", F = "have gone", Kind = "grammar", Why = "Wrong verb form with \u201CI\u201D.", Off = 20 }, three = new Issue { Q = "at this point in time", F = "now", Kind = "clarity", Why = "One word says it.", Off = 40 };
             IssueCard c = new IssueCard(); c.Present(one, off); IssueCard d = new IssueCard(); d.Present(three, off);
             Speech w = new Speech(); w.Welcome(off, delegate { }, delegate { }); Speech y = new Speech(); y.Say("Nothing to fix here.", off, 9);
-            PanelWindow p = new PanelWindow(new Settings()) { Busy = delegate { }, GetScope = delegate(Action<Scope> f) { f(new Scope { Text = "x" }); } }; p.Open(off); p.Show(new View { Sight = Sight.Watching, Tone = "friendly", Issues = new List<Issue> { one, two, three } });
+            PanelWindow p = new PanelWindow(new Settings()) { Busy = delegate { }, GetScope = delegate(Action<Scope> f) { f(new Scope { Text = "x" }); }, Places = delegate { return new[] { "Exclude example.com", "Exclude Microsoft Edge" }.Select(delegate(string t) { return new KeyValuePair<string, Action>(t, delegate { }); }).ToList(); } }; p.Open(off); p.Show(new View { Sight = Sight.Watching, Tone = "friendly", Issues = new List<Issue> { one, two, three } });
             PetPicker k = new PetPicker(); k.Open(off, "cursor"); PetGuide g = new PetGuide(); g.Open(off, "drop");
             foreach (Window x in new Window[] { c, d, y, w, p, k, g })
             {

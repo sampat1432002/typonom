@@ -204,12 +204,12 @@ class Speech : Slip
 /// <summary>Opens when Typonom is clicked: every suggestion, and rewriting.</summary>
 class PanelWindow : Slip
 {
-    readonly StackPanel body = new StackPanel(), list = new StackPanel(), rewrite = new StackPanel();
+    readonly StackPanel body = new StackPanel(), list = new StackPanel(), rewrite = new StackPanel(); readonly WrapPanel places = new WrapPanel { Margin = new Thickness(-8, 4, 0, -4) };
     readonly TextBlock title = Look.T("", 20, "Text"), sub = Look.T("", 13, "Muted"), foot = Look.T("", 12, "Muted"), scopeLabel = Look.T("Rewrite", 13, "Text");
     readonly ScrollViewer scroll; readonly Button all, pause; readonly TextBox ask = new TextBox();
-    readonly Settings settings; Scope scope; string sig = ""; int token; Rect anchor;
+    readonly Settings settings; Scope scope; string sig = "", here = ""; int token; Rect anchor;
     public event Action<Issue> Fix; public event Action<Issue, bool> Dismiss; public event Action FixAll, PauseToggled, PetsWanted; public event Action<Point> MenuWanted;
-    public Action<Action<Scope>> GetScope; public Action<string, string, Action<string, string>> Rewrite; public Action<Scope, string, Action<bool>> Replace; public Action<bool> Busy;
+    public Action<Action<Scope>> GetScope; public Action<string, string, Action<string, string>> Rewrite; public Action<Scope, string, Action<bool>> Replace; public Action<bool> Busy; public Func<List<KeyValuePair<string, Action>>> Places;
     static readonly string[,] Chips = {
         { "Improve", "Improve the writing: clearer, smoother, correct. Keep the length and tone close to the original." },
         { "Shorten", "Make it noticeably shorter while keeping every important point." },
@@ -222,7 +222,7 @@ class PanelWindow : Slip
         title.FontFamily = Look.Head; title.FontWeight = FontWeights.SemiBold;
         Button x = Look.Btn("\u2715", "Row", Shut); x.Padding = new Thickness(9, 5, 9, 5); AutomationProperties.SetName(x, "Close");
         DockPanel head = new DockPanel(); DockPanel.SetDock(x, Dock.Right); head.Children.Add(x); StackPanel ht = new StackPanel(); ht.Children.Add(title); ht.Children.Add(sub); head.Children.Add(ht);
-        body.Children.Add(head);
+        body.Children.Add(head); body.Children.Add(places);
         scroll = new ScrollViewer { MaxHeight = 236, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = list, Margin = new Thickness(-10, 8, -8, 0), Focusable = false };
         body.Children.Add(scroll);
         all = Look.Btn("", "Main", delegate { if (FixAll != null) FixAll(); }); all.Margin = new Thickness(0, 10, 0, 0); all.Padding = new Thickness(12, 8, 12, 8); body.Children.Add(all);
@@ -309,6 +309,17 @@ class PanelWindow : Slip
     {
         pause.Content = settings.Paused ? "Resume" : "Pause";
         foot.Text = settings.Eaten + (settings.Eaten == 1 ? " typo eaten" : " typos eaten") + (ClaudeProc.LimitUsed >= 0 ? " \u00B7 " + Math.Round(ClaudeProc.LimitUsed * 100) + "% of your 5-hour limit used" : "");
+        List<KeyValuePair<string, Action>> where = Places();
+        string spot = v.App + "|" + v.Site + "|" + string.Join("|", where.Select(delegate(KeyValuePair<string, Action> p) { return p.Key; }));
+        if (spot != here)
+        {
+            here = spot; places.Children.Clear();
+            foreach (KeyValuePair<string, Action> p in where)
+            {
+                string t = p.Key; Button b = Look.Btn(new TextBlock { Text = t, FontSize = 12, MaxWidth = 290, TextTrimming = TextTrimming.CharacterEllipsis }, "Row", p.Value);
+                b.Padding = new Thickness(8, 4, 8, 4); b.ToolTip = t; AutomationProperties.SetName(b, t); places.Children.Add(b);
+            }
+        }
         int n = v.Issues.Count;
         title.Text = settings.Paused ? "Paused" : v.Problem != null ? "Can\u2019t check right now" : v.Sight == Sight.LookingAway ? "Looking away" : v.Sight == Sight.Nothing ? "Click into some text"
             : n > 0 ? n + (n == 1 ? " suggestion" : " suggestions") : v.Checking ? "Reading\u2026" : v.Clean ? "Looks clean" : "Keep typing";

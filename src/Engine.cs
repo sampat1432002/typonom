@@ -171,6 +171,7 @@ static class Ink
         ok("reads chat boxes in editors, not code or terminals", Reader.IsChat("Message input", "messageInput_cKsPxg") && !Reader.IsChat("Chat.cs, Editor Group 1", "inputarea monaco-mouse-cursor-text") && !Reader.IsChat("Terminal 1, prompt", "xterm-helper-textarea") && !Reader.IsChat("Search", "input"));
 
         ok("the pet stays off the text", Room.SelfTest());
+        ok("knows a site by its address", Reader.Host("https://www.Example.com/a?b=c") == "example.com" && Reader.Host("http://mail.google.com:8080/") == "mail.google.com" && Reader.Host("file:///C:/a.html") == "" && Reader.Host("chrome://newtab/") == "" && Reader.Host("") == "");
         ok("talks to the Sublime Text add-on", Sublime.SelfTest());
         ok("petting calms it until there is more to be upset about", Comfort.SelfTest());
 

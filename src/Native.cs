@@ -89,6 +89,9 @@ static class Native
         int s; return SHQueryUserNotificationState(out s) == 0 && (s == 2 || s == 3 || s == 4);
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    /// <summary>Older Store apps all sit in a frame that belongs to Windows. This is the app inside it, or 0.</summary>
+    public static uint InsideFrame(IntPtr h) { IntPtr c = FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null); return c == IntPtr.Zero ? 0 : PidOf(c); }
     public static uint PidOf(IntPtr h) { uint pid; GetWindowThreadProcessId(h, out pid); return pid; }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
